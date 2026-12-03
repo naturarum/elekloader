@@ -1,0 +1,48 @@
+{
+ "id": "filter-spread",
+ "version": "0.1",
+ "title": "Stereo filter SPRD knob (SF1)",
+ "category": "Examples",
+ "license": "GPL-2.0-or-later",
+ "author": "naturarum",
+ "description": "EXPERIMENT. For dn2-cfw's SF1 builds, whose DSP runs the MULTI-MODE filter in stereo: the second filter page (FLTR 2) gets SPRD on knob B, \"Stereo Spread\", 0..127, default 0 (mono, as stock). It is the hidden stock row \"Delay Time\" (sound slot 80), which Elektron's code already saves with the sound, takes p-locks on and sends to the DSP per voice; the stock DSP never reads it. No MIDI CC, no LFO destination. On a stock DSP the knob does nothing.",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": [
+  "filter_spread.c"
+ ],
+ "subscribe": [
+  {
+   "event": "ev_tick",
+   "fn": "fsp_tick",
+   "order": 50
+  }
+ ],
+ "exports": [
+  "fsp_state",
+  "fsp_ticks"
+ ],
+ "sites": [
+  {
+   "addr": "0x401f9218",
+   "stock": "40210ab7",
+   "op": "ptr",
+   "target": "fsp_long"
+  },
+  {
+   "addr": "0x401f921c",
+   "stock": "40210a20",
+   "op": "bytes",
+   "new": "4021ceb2"
+  },
+  {
+   "addr": "0x401f9220",
+   "stock": "40210dd1",
+   "op": "ptr",
+   "target": "fsp_short"
+  }
+ ],
+ "requires": [
+  "core"
+ ]
+}

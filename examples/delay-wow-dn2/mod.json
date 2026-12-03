@@ -1,0 +1,27 @@
+{
+ "id": "delay-wow",
+ "version": "0.1",
+ "title": "WOW on Elektron's delay (knob G), from the main processor",
+ "category": "Effects",
+ "license": "GPL-2.0-or-later",
+ "author": "naturarum",
+ "description": "EXPERIMENT. A WOW knob on the delay page's G (Elektron's delay): a slow, wandering pitch bend of the echoes as a worn tape's, made by moving the delay's TIME a little every frame from the main processor; Elektron's delay glides to each new time, so the echo bends in pitch. No DSP code: the delay is Elektron's, bit for bit at WOW 0 (and 1, the value every existing kit holds). Up to 2 % pitch at 127 (32 = 0.12 %, 64 = 0.5 %), the same at any tempo. Saved with the kit in the stock slot of the hidden 'Delay FX Routing' row, which nothing reads. Not for builds with dn2-cfw's tape echo (echo-names uses the same row for AGE). For dn2-cfw (notes/WOW01).",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": ["dw.s", "dw.c"],
+ "sites": [
+  {"addr": "0x4002717e", "stock": "4eb9400db28e", "op": "jsr", "target": "dw_smooth",
+   "note": "the frame handler: jsr 0x400db28e, the FX smoother (once per frame)"},
+  {"addr": "0x401fa048", "stock": "00000100", "op": "bytes", "new": "00007f00", "kind": "data",
+   "note": "row 0x7a +0x0c, the maximum: 1 << 8 -> 127 << 8"},
+  {"addr": "0x401fa064", "stock": "4021c080", "op": "ptr", "target": "dw_long",
+   "note": "row 0x7a +0x28, the long name: 'Delay FX Routing' -> 'Delay Wow'"},
+  {"addr": "0x401fa06c", "stock": "40210dd1", "op": "ptr", "target": "dw_short",
+   "note": "row 0x7a +0x30, the short name -> 'WOW'"},
+  {"addr": "0x401fa070", "stock": "400e3592", "op": "bytes", "new": "400e3030", "kind": "data",
+   "note": "row 0x7a +0x34, the value text: PRE FX / POST FX -> the stock plain number"}
+ ],
+ "subscribe": [{"event": "ev_tick", "fn": "dw_tick", "order": 50}],
+ "resources": {"names": ["fx-row-0x7a", "fx-smoother-call"]},
+ "requires": ["core"]
+}

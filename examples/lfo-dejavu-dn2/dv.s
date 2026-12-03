@@ -1,5 +1,5 @@
 | SPDX-License-Identifier: GPL-2.0-or-later
-| lfo-dejavu-dn2 0.2 (Digitone II OS 1.12): the entries from the two LFO evaluators into dejavu.c, and (0.2) the
+| lfo-dejavu-dn2 0.3 (Digitone II OS 1.12): the entries from the two LFO evaluators into dejavu.c, and (0.2) the
 | trig modes ONE and HALF run one cycle, or half a cycle, from the start phase, then hold (lfx_*, at the end).
 | ColdFire V4; assemble with -mcpu=54455. Every site was read instruction by instruction and is checked against
 | the stock bytes by dn2-cfw's scripts/dj01_make_mod.py. The LFO code itself stays stock: these stubs only pick
@@ -87,9 +87,19 @@ dv_mode_b:
         cmp.l   %d7, %d3
         bge.s   1f
         mvs.b   0x2e(%a4), %d7
-        rts
+        bra.s   2f
 1:      moveq   #0, %d7
-        rts
+| 0.3: a MIDI track's lane that runs FREE or TRIG is never left stopped. Stock OS 1.12 leaves the lanes' stopped
+| flags (a3 = the lane's flags, +0 and +2) set after a new project, and only a note trig clears them, so the
+| LFO stays frozen. The fix is vitel2's (digitone2-mods, midi-lfo-run 1.0, Vijay, GPL-2.0-or-later), whose
+| site this is; their second site, which also stops MIDI LFO CCs while the transport is stopped, is left out
+| (stock sends them). d1 is free here (the lane tick sets it again before reading it).
+2:      moveq   #1, %d1
+        cmp.l   %d7, %d1
+        bcs.s   3f                      | ONE, HALF, HOLD: stock
+        clr.b   (%a3)
+        clr.b   2(%a3)
+3:      rts
 
 dv_wave_b_s:
         move.l  0x38(%sp), -(%sp)       | the LFO, 2..0 (the caller's local_c)

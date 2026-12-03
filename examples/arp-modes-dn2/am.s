@@ -1,5 +1,5 @@
 | SPDX-License-Identifier: GPL-2.0-or-later
-| arp-modes-dn2 0.3 (Digitone II OS 1.12): the arpeggiator's SHUF, RAND and TM. Stock names eight modes (OFF TRUE UP
+| arp-modes-dn2 0.4 (Digitone II OS 1.12): the arpeggiator's SHUF, RAND and TM. Stock names eight modes (OFF TRUE UP
 | DOWN CYCL SHUF RAND CHRD) but its step, FUN_4002a0bc, plays four: TRUE, UP, DOWN, and CYCL for everything else, and
 | the menu, FUNC + ARP and the project loader keep MODE to 0..4. (Research findings of dn2_firmware_explore,
 | angellinares, on OS 1.11; 1.12 has the same code at the same addresses, read here instruction by instruction. Our own
@@ -58,3 +58,81 @@ am_mode:
         jsr     am_tm
         lea     16(%sp), %sp
         jmp     0x4002a39c              | the routine's end with d0: TM adds no step offset
+
+| ---- 0.4: ARP OFS IN SCALE (am.c) ----------------------------------------------------------------------------------
+| 0x4002a390  add.l d1,d0; add.l d2,d0; bra.s 0x4002a39c (6 bytes) -> jmp am_tail. d0 = the note, d1 = 12 x the
+| octave, d2 = the step's offset (signed), a0 = the arp state (0x405994a8 + 40 t). am_ofs returns the note to play;
+| 0x4002a39c returns it, restoring d2-d7/a2-a4 from the routine's frame (am_ofs keeps them anyway, as C does).
+        .globl  am_tail
+am_tail:
+        move.l  %a0, -(%sp)             | the arp state
+        move.l  %d2, -(%sp)             | the step's offset
+        move.l  %d1, -(%sp)             | 12 x the octave
+        move.l  %d0, -(%sp)             | the note
+        jsr     am_ofs
+        lea     16(%sp), %sp
+        jmp     0x4002a39c
+
+| am_addrow(menu, row, payload): a PERSONALIZE (or SETTINGS) row, core_additem's MenuItem (core settings.s) with one
+| payload in all four std::function objects, as elekloader's core-dt2 1.1 core_addrow (rows.s, GPL-2.0-or-later,
+| irpina, Toon Stegen and the elekloader contributors), with the Digitone II's routines (core-dn2 0.2's): operator new
+| 0x40120544, MenuItem 0x401173b8, Menu::addItem 0x40116bee, the std::function manager 0x4018de3e.
+        .globl  am_addrow, am_row_label
+am_addrow:
+        link    %a6, #-64
+        lea     -12(%sp), %sp
+        movem.l %d2/%a2-%a3, (%sp)
+        movea.l 8(%a6), %a2             | the menu
+        movea.l 12(%a6), %a3            | the row's four callbacks
+        lea     -64(%a6), %a0
+        moveq   #3, %d2
+1:      move.l  16(%a6), (%a0)          | label, select, draw, change: the payload
+        clr.l   4(%a0)
+        move.l  #0x4018de3e, %d0
+        move.l  %d0, 8(%a0)
+        move.l  (%a3)+, %d0
+        move.l  %d0, 12(%a0)
+        lea     16(%a0), %a0
+        subq.l  #1, %d2
+        bpl.s   1b
+        pea     0x54.w
+        jsr     0x40120544
+        addq.l  #4, %sp
+        move.l  %d0, %d2
+        pea     8.w
+        pea     -1.w
+        pea     -16(%a6)
+        pea     -32(%a6)
+        pea     -48(%a6)
+        pea     -64(%a6)
+        move.l  %d2, -(%sp)
+        jsr     0x401173b8
+        lea     28(%sp), %sp
+        move.l  %d2, -(%sp)
+        move.l  %a2, -(%sp)
+        jsr     0x40116bee
+        addq.l  #8, %sp
+        movem.l -76(%a6), %d2/%a2-%a3
+        unlk    %a6
+        rts
+
+| The row's label: called as a std::function returning a std::string, built at a0 (the return slot), d0 returning
+| a0; its storage at 4(sp) holds the payload, a cell whose first word is the row, whose first word is the label. As
+| core-dt2's core_value_label, with the Digitone II's std::string(this, const char *, alloc) 0x401ceab8 (the one its
+| own PERSONALIZE labels call, 0x40096528).
+am_row_label:
+        link    %a6, #-4
+        move.l  %d2, -(%sp)
+        move.l  %a0, %d2
+        movea.l 8(%a6), %a1             | the storage
+        movea.l (%a1), %a1              | the cell
+        movea.l (%a1), %a1              | the row
+        pea     -1(%a6)                 | the allocator, a byte on the frame
+        move.l  (%a1), -(%sp)           | its label
+        move.l  %d2, -(%sp)
+        jsr     0x401ceab8
+        lea     12(%sp), %sp
+        move.l  %d2, %d0
+        move.l  -8(%a6), %d2
+        unlk    %a6
+        rts

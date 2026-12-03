@@ -209,28 +209,30 @@ static void tm_seed(struct am_tm *s)
     }
 }
 
-/* -> the scale's classes counted from its root (bit c: class c; all twelve for Chromatic or no pattern), the root
- * (0..11) at *root */
+/* -> the scale's classes counted from its root (bit c: class c; all twelve for Chromatic, MODE CHORD MEMORY or no
+ * pattern), the root (0..11) at *root. 0.4: the per-track byte's bits are read one by one, bit 0 MODE, bit 1 ROOT,
+ * bit 2 SCALE from the track (0.3 took the root with the scale), and MODE CHORD MEMORY (5, track + 0x493 / pattern
+ * + 0x1e) has no scale. (Research findings of dn2_firmware_explore, angellinares.) */
 static int tm_scale(int t, int *root)
 {
     const u8 *p = *PLAYING;
-    int sc, rt, i, m = 0;
+    const u8 *tr, *hd;
+    int sc, rt, md, sw, i, m = 0;
 
     *root = 0;
     if (!p)
         return 0xfff;
-    if (p[0x1dd40 + 0x21] & 4) {
-        sc = (signed char)p[0x6a5 * t + 0x492];
-        rt = (signed char)p[0x6a5 * t + 0x494];
-    } else {
-        sc = (signed char)p[0x1dd40 + 0x1d];
-        rt = (signed char)p[0x1dd40 + 0x1f];
-    }
+    tr = p + 0x6a5 * t;
+    hd = p + 0x1dd40;
+    sw = hd[0x21];
+    sc = (signed char)(sw & 4 ? tr[0x492] : hd[0x1d]);
+    rt = (signed char)(sw & 2 ? tr[0x494] : hd[0x1f]);
+    md = (signed char)(sw & 1 ? tr[0x493] : hd[0x1e]);
     rt %= 12;
     if (rt < 0)
         rt += 12;
     *root = rt;
-    if (sc < 0 || sc > 34)
+    if (sc < 0 || sc > 34 || md == 5)
         return 0xfff;
     for (i = 0; i < 8; i++) {
         int n = (int)SCALE_TAB[8 * sc + i];
@@ -475,4 +477,164 @@ void am_menu_tick(void *view)
     snd = ui_sound(t);
     if (is_tm(mode_of(snd)) && tm_sig(t, snd) != am_drawn)
         INVALIDATE(view);
+}
+
+
+/* ---- 0.4: ARP OFS IN SCALE ---------------------------------------------------------------------------------------
+ * Digiwerk's settings: four bytes at 0x405ce940, 'D' 'W' 1 flags (bit 0: ARP OFS IN SCALE), in the stock settings
+ * record's tail (0x405ce85c, 'COKi', 66 bytes of settings from 0x405ce86c; the record is saved as 512 bytes and read
+ * back as 256, and no stock code addresses 0x405ce8ae..0x405ce95b). A flag counts only after 'D' 'W', so whatever a
+ * unit's flash held there before reads as OFF. Written through the stock settings writer 0x400bb67e (as stock's own
+ * settings are), which recomputes the record's header. */
+#define DW        ((volatile u8 *)0x405ce940)
+#define SET_WRITE ((void (*)(volatile void *, const void *, long))0x400bb67e)
+
+static int dw_ok(void)
+{
+    return DW[0] == 'D' && DW[1] == 'W';
+}
+
+int dw_flag(int bit)
+{
+    return dw_ok() ? (DW[3] >> bit) & 1 : 0;
+}
+
+static void dw_setflag(int bit, int on)
+{
+    u8 v[4];
+    v[0] = 'D';
+    v[1] = 'W';
+    v[2] = 1;
+    v[3] = dw_ok() ? DW[3] : 0;
+    v[3] = on ? (u8)(v[3] | (1 << bit)) : (u8)(v[3] & ~(1 << bit));
+    SET_WRITE(DW, v, 4);
+}
+
+static int cls_has(int cls, int root, int x)
+{
+    int c = (x - root) % 12;
+    if (c < 0)
+        c += 12;
+    return (cls >> c) & 1;
+}
+
+/* The arp's common tail (am_tail, am.s): the note to play = note + oct12 + the step's offset, the offset in
+ * semitones (stock), or with ARP OFS IN SCALE on and a scale (not Chromatic, not CHORD MEMORY) in degrees of the
+ * track's scale from its root; a note outside the scale first moves to the nearest scale note (the lower on a tie);
+ * an offset of 0 plays the note as it is. st = the arp state, ARPST + 40 t. */
+int am_ofs(int note, int oct12, int ofs, const volatile u8 *st)
+{
+    int t, root, cls, n, k;
+
+    if (!ofs || !dw_flag(0))
+        return note + oct12 + ofs;
+    t = (int)(st - ARPST) / 40;
+    if (t < 0 || t > 15)
+        return note + oct12 + ofs;
+    cls = tm_scale(t, &root);
+    if (cls == 0xfff)
+        return note + oct12 + ofs;
+    n = note;
+    if (!cls_has(cls, root, n))
+        for (k = 1; k < 12; k++) {
+            if (cls_has(cls, root, n - k)) {
+                n -= k;
+                break;
+            }
+            if (cls_has(cls, root, n + k)) {
+                n += k;
+                break;
+            }
+        }
+    for (; ofs > 0; ofs--)
+        do
+            n++;
+        while (!cls_has(cls, root, n));
+    for (; ofs < 0; ofs++)
+        do
+            n--;
+        while (!cls_has(cls, root, n));
+    return n + oct12;
+}
+
+/* The PERSONALIZE row, a value row as elekloader's core-dt2 1.1 makes them (rows.c, GPL-2.0-or-later, irpina, Toon
+ * Stegen and the elekloader contributors): the label on the left, the value right-aligned in the menus' font at the
+ * row's x + 19, y + 2, LEFT and RIGHT change it, YES does nothing. The Digitone II's routines are the ones its own
+ * PERSONALIZE rows call (0x40096528, 0x400966f6, 0x400987ae): the text box 0x40115948, the menu font 0x40294710,
+ * View::invalidate 0x4011ca9a, operator new 0x40120544. */
+#define FW_TEXTBOX    ((int (*)(void *, const void *, int, int, int, int, const char *, const char *))0x40115948)
+#define FW_FONT_MENU  ((const void *)0x40294710)
+#define FW_INVALIDATE ((void (*)(void *))0x4011ca9a)
+#define FW_OP_NEW     ((void *(*)(u32))0x40120544)
+
+typedef struct {
+    const char *label;
+    const char *const *values;
+    u32 count;
+    u32 (*get)(void);
+    void (*set)(u32);
+} am_value_t;
+
+typedef struct {
+    const am_value_t *row;
+    void *menu;
+} am_cell_t;
+
+extern void am_addrow(void *menu, const void *const row[4], void *payload);
+extern void am_row_label(void);
+
+static void row_select(am_cell_t **storage)
+{
+    (void)storage;
+}
+
+static void row_draw(am_cell_t **storage, void *item, void *bmp, int x, int y)
+{
+    am_cell_t *c = *storage;
+    u32 v = c->row->get();
+    (void)item;
+    if (v < c->row->count)
+        FW_TEXTBOX(bmp, FW_FONT_MENU, x + 19, y + 2, 2, 0, 0, c->row->values[v]);
+}
+
+static void row_change(am_cell_t **storage, void *item, int delta)
+{
+    am_cell_t *c = *storage;
+    int v = (int)c->row->get() + delta;
+    (void)item;
+    if (v < 0)
+        v = 0;
+    if (v >= (int)c->row->count)
+        v = (int)c->row->count - 1;
+    if ((u32)v != c->row->get())
+        c->row->set((u32)v);
+    FW_INVALIDATE((char *)c->menu + 0x38);
+}
+
+static const void *const row_cb[4] = {
+    (const void *)am_row_label, (const void *)row_select, (const void *)row_draw, (const void *)row_change,
+};
+
+static u32 aofs_get(void)
+{
+    return (u32)dw_flag(0);
+}
+
+static void aofs_set(u32 v)
+{
+    dw_setflag(0, v != 0);
+}
+
+static const char *const onoff[2] = {"OFF", "ON"};
+static const am_value_t aofs_row = {"ARP OFS IN SCALE", onoff, 2, aofs_get, aofs_set};
+
+/* ev_personalize: the row after the stock ones */
+void am_personalize(void *menu)
+{
+    am_cell_t *c = (am_cell_t *)FW_OP_NEW(sizeof *c);
+    if (!c)
+        return;
+    c->row = &aofs_row;
+    c->menu = menu;
+    am_addrow(menu, row_cb, c);
 }

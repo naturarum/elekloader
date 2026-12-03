@@ -1,0 +1,19 @@
+{
+ "id": "stability",
+ "version": "0.1",
+ "title": "Stability: song guard and a faster frame send",
+ "category": "Fixes",
+ "license": "GPL-2.0-or-later",
+ "author": "naturarum",
+ "description": "EXPERIMENT. Two fixes to stock OS 1.12 code. Song guard: a song whose stored row count is out of range (a damaged project) loads as an empty song instead of overwriting memory and stopping the unit; songs of 0..99 rows load as before. Frame send: the audio interrupt's copy of each frame into the DSP transfer buffer takes one 32-bit write per word, four words per pass, instead of two 16-bit writes and a counter; the bytes sent are the same. Inspired by research findings from dn2_firmware_explore (angellinares); our own code. For dn2-cfw.",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": ["stab.s"],
+ "sites": [
+  {"addr": "0x400dec26", "stock": "716b0b4b25400e5f", "op": "jsr", "target": "sg_count",
+   "note": "song LOAD: mvs.w 2891(a3),d0 ; move.l d0,3679(a2), the stored row count into the live song"},
+  {"addr": "0x400cfa76", "stock": "42822248e280b0826f0e30bc800152825888315bfffe60ee", "op": "jmp", "target": "sl_copy",
+   "note": "frame send: clr.l d2 ; movea.l a0,a1 ; asr.l #1,d0 and the copy loop, up to 0x400cfa8e"}
+ ],
+ "requires": ["core"]
+}

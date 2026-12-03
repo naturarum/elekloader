@@ -85,6 +85,29 @@ def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
+def bytes_relocs(addr, new, relocs):
+    """A `bytes` site's "relocs" -> [[offset, "abs32", target, addend]], each
+    inside `new`, none overlapping; the target is "sym:NAME" or "abs".
+    (From upstream elekloader's sdk/build.py, GPL-2.0-or-later.)"""
+    def is_int(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+    if not isinstance(relocs, list):
+        raise BuildError('site 0x%08x: "relocs" is a list of [offset, "abs32", "sym:NAME", addend]'
+                         % addr)
+    out = []
+    for r in relocs:
+        if not (isinstance(r, list) and len(r) == 4 and is_int(r[0]) and r[1] == 'abs32'
+                and 0 <= r[0] <= len(new) - 4 and isinstance(r[2], str)
+                and (r[2] == 'abs' or r[2].startswith('sym:') and len(r[2]) > 4) and is_int(r[3])):
+            raise BuildError('site 0x%08x: a relocation is [offset, "abs32", "sym:NAME", addend] '
+                             'inside the new bytes, not %r' % (addr, r))
+        out.append(list(r))
+    offs = sorted(r[0] for r in out)
+    if any(b - a < 4 for a, b in zip(offs, offs[1:])):
+        raise BuildError('site 0x%08x: two relocations overlap' % addr)
+    return out
+
+
 def run(cmd):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True)
@@ -308,6 +331,7 @@ def build(mdir, stock_path, out_dir=None, extra=None):
         elif op == 'bytes':
             new = bytes.fromhex(s['new'])
             kind = s.get('kind', 'data')
+            rel_ = bytes_relocs(addr, new, s.get('relocs', []))
         else:
             raise BuildError('site 0x%08x: op %r (jsr, jmp, keep2, ptr or bytes)' % (addr, op))
         if len(new) != len(stockb):
@@ -318,7 +342,7 @@ def build(mdir, stock_path, out_dir=None, extra=None):
                 raise BuildError('site 0x%08x: %s. A code site must cover whole stock '
                                  'instructions' % (addr, note))
         for _o, _t, tgt, _a in rel_:
-            if tgt[4:] not in symbols:
+            if tgt.startswith('sym:') and tgt[4:] not in symbols:
                 imports.add(tgt[4:])
         sites.append({'addr': '0x%08x' % addr, 'len': len(stockb), 'stock_sha256': sha(stockb),
                       'new': new.hex(), 'kind': kind, 'relocs': rel_})
