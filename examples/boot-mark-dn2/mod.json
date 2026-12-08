@@ -1,11 +1,11 @@
 {
  "id": "boot-mark",
- "version": "0.2",
- "title": "DIGIWERK in the start-up animation (base 0.2)",
+ "version": "0.3",
+ "title": "Digiwerk's own start-up animation: scan and wave",
  "category": "Examples",
  "license": "GPL-2.0-or-later",
  "author": "naturarum",
- "description": "EXPERIMENT: emulator-tested only. The start-up animation warps the DIGIWERK mark (B-two-lines) where it warped Elektron's logo, the right way up (0.1 drew it upside down: the panel's rows run up); the static screen before it (the logo and the OS version) is untouched. Our own pixel letters. For dn2-cfw's base 0.2.",
+ "description": "EXPERIMENT: emulator-tested only. The start-up animation is Digiwerk's own, drawn in code: a bar sweeps down and draws DIGI over WERK and a version line (the release and the build's 4-character name), a sine wave runs under it, its FM modulation deepening, then a wipe clears the screen; 175 frames, the tunnel's, at the stock pace: the stock tunnel still runs each frame, unseen, so the boot keeps its stock timeline. The power-on screen before it is the bootloader's and untouched. Our own pixel letters. 0.2 put the DIGIWERK mark into the tunnel. For dn2-cfw.",
  "device": "digitone-mk2",
  "os": "1.12",
  "sources": [
@@ -13,15 +13,16 @@
  ],
  "sites": [
   {
-   "addr": "0x400d3ac4",
-   "stock": "4eb940115adc",
-   "op": "jsr",
-   "target": "bm_draw"
+   "addr": "0x4028c694",
+   "stock": "400d39ea",
+   "op": "ptr",
+   "target": "bm_intro",
+   "note": "the first start-up animation list (the one the chooser 0x400d3eea always picks): the tunnel 0x400d39ea -> bm_intro"
   }
  ],
  "resources": {
   "names": [
-   "intro-logo"
+   "intro"
   ]
  },
  "requires": [

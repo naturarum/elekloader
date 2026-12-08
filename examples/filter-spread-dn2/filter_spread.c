@@ -22,8 +22,18 @@
  *   2. page 13 (FLTR 2: DEL - - KEY.T BASE WDTH BW.RT RSET) knob B (0 in stock) <- 0x3d, last, so the page never
  *      shows the row before its entry is ready.
  * If anything is not as stock 1.12 builds it, nothing is written and fsp_state is -1 (the page stays stock).
+ *
+ * 0.2 (DWK2, the owner 2026-12-08: "a glyph ... just the peaks drifting apart"): knob B gets its own picture, two
+ * resonant peaks, one per channel, that move apart as SPRD goes up (one peak at 0). FLTR 2's own draw (0x4006e7d4,
+ * FilterPageView, page 13) asks for a knob picture only for rows 44, 50, 51 and 60 (the mask 0x100c1 over rows
+ * 44..60 at 0x4006e946..0x4006e95d; the others are drawn by BASE's band picture or not at all); two data sites widen
+ * it to rows 44..61 and add row 61 (0x3d, SPRD). The picture is row 0x3d's display entry's std::function (+0x14,
+ * invoker +0x20), which ParameterSet calls as draw(functor, value, bmp, x, y, flag): step 1 now puts fsp_glyph there
+ * (VOL's manager stays: fsp_glyph keeps no state in the functor).
  */
 typedef unsigned int u32;
+typedef void (*fillrect_t)(void *bmp, int x0, int y0, int x1, int y1, int colour);
+#define FILLRECT ((fillrect_t)0x40114b22)   /* Bitmap::fillRect: colour 1 sets; y 0 is the bottom row */
 
 #define DISP 0x4243425cu            /* display table, 0x44 bytes per row (accessor 0x400c257c) */
 #define DROW 0x44
@@ -48,6 +58,57 @@ const char fsp_short[] = "SPRD";
 /* 0 = waiting for the tables, 1 = done, -1 = refused (not stock); for the emulator test */
 int fsp_state;
 int fsp_ticks;
+/* the last picture's arguments, for the emulator test */
+int fsp_gvalue, fsp_gx, fsp_gy, fsp_gflag, fsp_gcount;
+
+/* one channel's response, 17 px wide: the height (0..12) at distance d (0..16) from its peak */
+static const unsigned char fsp_peak[17] = {12, 10, 7, 5, 4, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+
+static int fsp_h(int col, int centre)
+{
+    int d = col - centre;
+    if (col < 0 || col > 16)
+        return -1;
+    if (d < 0)
+        d = -d;
+    return fsp_peak[d];
+}
+
+/* one curve: each column from its height up to just below its higher neighbour, so the sides stay joined and a
+ * peak is one pixel wide at the top */
+static void fsp_curve(void *bmp, int x, int y, int centre)
+{
+    int c, h, n, hi;
+    for (c = 0; c < 17; c++) {
+        h = fsp_h(c, centre);
+        n = fsp_h(c - 1, centre);
+        hi = fsp_h(c + 1, centre);
+        if (hi > n)
+            n = hi;
+        hi = n - 1 > h ? n - 1 : h;
+        FILLRECT(bmp, x + c, y + h, x + c, y + hi, 1);
+    }
+}
+
+/* knob B's picture: the two channels' peaks, 0..5 px each way from the middle (one peak at SPRD 0) */
+void fsp_glyph(void *functor, int value, void *bmp, int x, int y, int flag)
+{
+    int v = value >> 8, s;
+    (void)functor;
+    fsp_gvalue = value;
+    fsp_gx = x;
+    fsp_gy = y;
+    fsp_gflag = flag;
+    fsp_gcount++;
+    if (v < 0)
+        v = 0;
+    if (v > 127)
+        v = 127;
+    s = (v * 5 + 63) / 127;
+    fsp_curve(bmp, x, y, 8 - s);
+    if (s)
+        fsp_curve(bmp, x, y, 8 + s);
+}
 
 static volatile u32 *disp(int row)
 {
@@ -77,7 +138,8 @@ void fsp_tick(void *ctrl)
     COPY(sprd, vol, 1); COPY(sprd, vol, 2);
     COPY(sprd, vol, 3); COPY(sprd, vol, 4);
     COPY(sprd, vol, 5); COPY(sprd, vol, 6);
-    COPY(sprd, vol, 7); COPY(sprd, vol, 8);
+    COPY(sprd, vol, 7);
+    sprd[8] = (u32)fsp_glyph;                   /* 0.2: our picture (VOL's manager, words 5-7, stays) */
     p->rows[1] = ROW_SPRD;                      /* SPRD on knob B */
     fsp_state = 1;
 }
