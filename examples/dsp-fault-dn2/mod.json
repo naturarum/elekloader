@@ -1,0 +1,36 @@
+{
+ "id": "dsp-fault",
+ "version": "0.3",
+ "title": "DSP fault on screen (diagnostic)",
+ "category": "Examples",
+ "license": "GPL-2.0-or-later",
+ "author": "naturarum",
+ "description": "DIAGNOSTIC for dn2-cfw's test builds: when dn2-cfw's DSP fault tone (faulttone_rep.s) reports a fault in the DSP's reply half-words 8..11 (code, the marker 0xfa17, the address), the top of the screen shows DSP and the code, and the address, in hex, until power-off. Reads the reply only. With any other DSP it never shows. 0.2/0.3: when dn2-cfw's ft_capture.s also reports the core's state (18 words from half-word 12, marker 0xca970012), the whole screen shows them on three pages taking turns every 3 seconds (ev_tick asks for the redraw).",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": [
+  "fault.c"
+ ],
+ "subscribe": [
+  {
+   "event": "ev_tick",
+   "fn": "dsf_tick",
+   "order": 90
+  },
+  {
+   "event": "ev_draw",
+   "fn": "dsf_draw",
+   "order": 90
+  }
+ ],
+ "exports": [
+  "dsf_seen",
+  "dsf_code",
+  "dsf_addr",
+  "dsf_more",
+  "dsf_w"
+ ],
+ "requires": [
+  "core"
+ ]
+}
