@@ -1,0 +1,182 @@
+| SPDX-License-Identifier: GPL-2.0-or-later
+| sample-machine-dn2 0.1 (dn2-cfw notes/SMP1-sample-machine-plan.md, step 3): SAMPLE, machine type 5, in MACHINE SEL
+| on OS 1.12. The DSP plays type 5 with dn2-cfw's own voice (SM1B and later); with a stock DSP it plays FM Tone.
+|
+| On the main processor SAMPLE is WaveTone under another name. The sound's type byte (sound + 0xde) holds 5, so it
+| is saved and loaded by the stock code and sent to the DSP as it is; every stock routine that asks what a machine
+| is made of is answered for WaveTone (1): its SYN pages, parameter slots, defaults and permissions.
+|
+| The sites, and the scheme of answering the type reader's callers with a host type except the ones that need the
+| machine's identity, follow upstream elekloader's machines-dn2 0.5 (GPL-2.0-or-later), cut down to this one
+| machine: no parameter table of its own, no pages of its own. The identity callers (RC0..RC8) are its list.
+	.text
+	.globl smp_list, smp_list_end, smp_group, smp_name, smp_label, smp_hint, smp_permit
+	.globl smp_desc, smp_pagecount, smp_page, smp_param, smp_reader, smp_real_reader, smp_owner
+
+	.set SAMPLE, 5
+	.set HOST, 1                    | WaveTone
+
+| MACHINE SEL's list (stock {0, 2, 1, 3, 4} at 0x401de168, copied into a vector at 0x4004d8e0..): SAMPLE before MIDI
+	.balign 4
+smp_list:
+	.long 0, 2, 1, 3, SAMPLE, 4
+smp_list_end:
+s_name:	.asciz "Sample"
+s_label: .asciz "SMP"
+	.balign 2
+
+| the list's group (0x40059274: 1 the synths, 2 MIDI), hooked at 0x4005927a (moveq #3,d1; cmp.l d0,d1; bge.s): d0 the
+| type. SAMPLE is a synth
+smp_group:
+	cmpi.l #SAMPLE,%d0
+	bne.s 1f
+	moveq #1,%d0
+	rts
+1:	moveq #3,%d1
+	cmp.l %d0,%d1
+	bge.s 2f
+	jmp 0x40059280
+2:	jmp 0x4005928a
+
+| the three name accessors (0x400dc496 long, 0x400dc4bc short, 0x400dc4e2 the third column; each moveq #4,d1;
+| move.l 4(sp),d0, then a bound of 4 and 12-byte rows at 0x401f7c04, the third pointer 0 in every stock row)
+smp_name:
+	moveq #SAMPLE,%d1
+	cmp.l 4(%sp),%d1
+	bne.s 1f
+	move.l #s_name,%d0
+	rts
+1:	moveq #4,%d1
+	move.l 4(%sp),%d0
+	jmp 0x400dc49c
+smp_label:
+	moveq #SAMPLE,%d1
+	cmp.l 4(%sp),%d1
+	bne.s 1f
+	move.l #s_label,%d0
+	rts
+1:	moveq #4,%d1
+	move.l 4(%sp),%d0
+	jmp 0x400dc4c2
+smp_hint:
+	moveq #SAMPLE,%d1
+	cmp.l 4(%sp),%d1
+	bne.s 1f
+	clr.l %d0
+	rts
+1:	moveq #4,%d1
+	move.l 4(%sp),%d0
+	jmp 0x400dc4e8
+
+| The routines below take a machine type as an argument and are bounded at 4. Each hook sets the routine's own
+| argument slot from SAMPLE to WaveTone, runs the instructions it replaced and goes on.
+
+| may this type go on this track (0x400dc2fe(type, track): move.l d2,-(sp); moveq #4,d2; move.l 8(sp),d0)
+smp_permit:
+	moveq #SAMPLE,%d0
+	cmp.l 4(%sp),%d0
+	bne.s 1f
+	moveq #HOST,%d0
+	move.l %d0,4(%sp)
+1:	move.l %d2,-(%sp)
+	moveq #4,%d2
+	move.l 8(%sp),%d0
+	jmp 0x400dc306
+
+| the type's descriptor (0x400c25f2(type): moveq #4,d1; move.l 4(sp),d0; 44-byte records at 0x42433b24)
+smp_desc:
+	moveq #SAMPLE,%d1
+	cmp.l 4(%sp),%d1
+	bne.s 1f
+	moveq #HOST,%d1
+	move.l %d1,4(%sp)
+1:	moveq #4,%d1
+	move.l 4(%sp),%d0
+	jmp 0x400c25f8
+
+| its number of SYN pages (0x400c2636(type): the same six bytes)
+smp_pagecount:
+	moveq #SAMPLE,%d1
+	cmp.l 4(%sp),%d1
+	bne.s 1f
+	moveq #HOST,%d1
+	move.l %d1,4(%sp)
+1:	moveq #4,%d1
+	move.l 4(%sp),%d0
+	jmp 0x400c263c
+
+| one of its SYN pages (0x400c2652(type, page), hooked at 0x400c2656 after its push of d2: move.l 8(sp),d1;
+| move.l 12(sp),d0)
+smp_page:
+	moveq #SAMPLE,%d1
+	cmp.l 8(%sp),%d1
+	bne.s 1f
+	moveq #HOST,%d1
+	move.l %d1,8(%sp)
+1:	move.l 8(%sp),%d1
+	move.l 12(%sp),%d0
+	jmp 0x400c265e
+
+| a sound slot's parameter (param_set_slot_to_id(slot, type, filter), 0x400dc18e), hooked at 0x400dc196 after its
+| first eight bytes (move.l d2,-(sp); moveq #100,d1; movea.l 8(sp),a0), which vitel2's POOL takes and hands back
+| here: move.l 12(sp),d0; movea.l 16(sp),a1. d1 and a0 are live; d0 is loaded next
+smp_param:
+	moveq #SAMPLE,%d0
+	cmp.l 12(%sp),%d0
+	bne.s 1f
+	moveq #HOST,%d0
+	move.l %d0,12(%sp)
+1:	move.l 12(%sp),%d0
+	movea.l 16(%sp),%a1
+	jmp 0x400dc19e
+
+| The sound's type reader (0x4004b7f2(track object) -> sound + 0xde, or -1), hooked at its load, 0x4004b816 (mvs.b
+| 0xde(a0),d0; bra.s to the epilogue 0x4004b81e; a2 saved at (sp), the return address at 4(sp)). Its callers see
+| WaveTone for a SAMPLE sound, but the ones that need the machine itself: machines-dn2's RC0..RC8, and smp_real_reader
+smp_reader:
+	mvs.b 0xde(%a0),%d0
+	cmpi.l #SAMPLE,%d0
+	bne.s 9f
+	move.l %d1,-(%sp)
+	move.l 8(%sp),%d1
+	cmpi.l #0x4004d9dc,%d1
+	beq.s 8f
+	cmpi.l #0x4004daaa,%d1
+	beq.s 8f
+	cmpi.l #0x4002db32,%d1
+	beq.s 8f
+	cmpi.l #0x40071918,%d1
+	beq.s 8f
+	cmpi.l #0x40071ebc,%d1
+	beq.s 8f
+	cmpi.l #0x4005cd68,%d1
+	beq.s 8f
+	cmpi.l #0x400d5bdc,%d1
+	beq.s 8f
+	cmpi.l #0x400d68c8,%d1
+	beq.s 8f
+	cmpi.l #0x400d7312,%d1
+	beq.s 8f
+	cmpi.l #smp_real_return,%d1
+	beq.s 8f
+	moveq #HOST,%d0
+8:	move.l (%sp)+,%d1
+9:	jmp 0x4004b81e
+
+| the reader for the callers that go through the thunk at 0x40031394 (jmp 0x4004b7f2): the machine itself
+smp_real_reader:
+	move.l 4(%sp),-(%sp)
+	jsr 0x4004b7f2
+smp_real_return:
+	addq.l #4,%sp
+	rts
+
+| a reader of the type byte on its own (0x40036c24: mvs.b 0xde(a0),d3; move.l d2,-(sp)), which goes on to look the
+| type's parameters up: WaveTone's
+smp_owner:
+	mvs.b 0xde(%a0),%d3
+	cmpi.l #SAMPLE,%d3
+	bne.s 1f
+	moveq #HOST,%d3
+1:	move.l %d2,-(%sp)
+	jmp 0x40036c2a

@@ -1,0 +1,49 @@
+| SPDX-License-Identifier: GPL-2.0-or-later
+| sample-store-dn2 0.1 (Digitone II OS 1.12): the three hooks of store.c. ColdFire V4.
+| The stock routines, by the names upstream elekloader's core-dn2 0.5 gives them (its mod.json: SYSEX_SEND,
+| CARD_READ, CARD_WRITE); the SysEx hook is its sysex.s with one handler.
+	.text
+	.globl fw_sysex_send, fw_card_read, fw_card_write
+	.set fw_sysex_send, 0x401236d2
+	.set fw_card_read, 0x4012c87a
+	.set fw_card_write, 0x4012ca60
+	.globl smps_h_frame, smps_h_sysex, smps_h_card
+
+| The DSPI2 driver FUN_400cf922(tx_len, tx_buf, rx_len, rx_buf), which the frame interrupt calls for every frame to
+| the DSP (through comp-link's tail writer, when that mod is linked, which jumps here when it is done), hooked at its
+| entry (8 bytes: lea -12(sp),sp; movem.l d2/a2-a3,(sp)). d0, d1, a0 and a1 are free there (a C call).
+smps_h_frame:
+	move.l 8(%sp),-(%sp)            | tx_buf
+	move.l 8(%sp),-(%sp)            | tx_len (4(sp) before the push above)
+	jsr smps_frame
+	addq.l #8,%sp
+	lea -12(%sp),%sp
+	movem.l %d2/%a2-%a3,(%sp)
+	jmp 0x400cf92a
+
+| The SysEx router, on the MIDI task, hooked at 0x4012197a (lea 0x40207f9e,a3): a1 the message, d1 its length, d2
+| where it came from (2, 4 USB; 8, 16 DIN). Stock routing goes on.
+smps_h_sysex:
+	lea -32(%sp),%sp
+	movem.l %d0-%d3/%a0-%a3,(%sp)
+	move.l %d2,-(%sp)
+	move.l %d1,-(%sp)
+	move.l %a1,-(%sp)
+	jsr smps_sysex
+	lea 12(%sp),%sp
+	movem.l (%sp),%d0-%d3/%a0-%a3
+	lea 32(%sp),%sp
+	lea 0x40207f9e,%a3
+	rts
+
+| The init task stores the card bring-up's status (0x400cf0f2: move.l d0,0x4243989c): 0 the card is up
+smps_h_card:
+	move.l %d0,0x4243989c
+	lea -16(%sp),%sp
+	movem.l %d0-%d1/%a0-%a1,(%sp)
+	move.l %d0,-(%sp)
+	jsr smps_card_ready
+	addq.l #4,%sp
+	movem.l (%sp),%d0-%d1/%a0-%a1
+	lea 16(%sp),%sp
+	rts

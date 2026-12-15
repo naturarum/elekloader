@@ -1,0 +1,131 @@
+{
+ "id": "sample-machine",
+ "version": "0.1",
+ "title": "SAMPLE machine (MACHINE SEL)",
+ "category": "Examples",
+ "license": "GPL-2.0-or-later",
+ "author": "naturarum",
+ "description": "EXPERIMENT: emulator-tested only. SAMPLE, machine type 5, in MACHINE SEL after SWARMER and before MIDI. On the main processor it is WaveTone under another name: the sound's type byte holds 5 (saved, loaded and sent to the DSP by the stock code; the load's bound goes from 4 to 5), and every stock routine that asks what the machine is made of is answered for WaveTone, so its SYN pages, parameters and defaults are WaveTone's. The sound comes from the DSP: dn2-cfw's SAMPLE voice (SM1B and later) plays type 5; a stock DSP plays FM Tone for it. The sites and the host-type scheme follow upstream elekloader's machines-dn2 0.5, cut down to one machine. Lives beside vitel2's POOL (lfo-preset-shuffle), which hooks the first eight bytes of the same parameter-slot routine. For dn2-cfw's SM01.",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": [
+  "smp.s"
+ ],
+ "sites": [
+  {
+   "addr": "0x4004d8e0",
+   "stock": "48780014",
+   "op": "bytes",
+   "kind": "code",
+   "new": "48780018"
+  },
+  {
+   "addr": "0x4004d900",
+   "stock": "4879401de17c",
+   "op": "keep2",
+   "target": "smp_list_end"
+  },
+  {
+   "addr": "0x4004d906",
+   "stock": "41e80014",
+   "op": "bytes",
+   "kind": "code",
+   "new": "41e80018"
+  },
+  {
+   "addr": "0x4004d90a",
+   "stock": "4879401de168",
+   "op": "keep2",
+   "target": "smp_list"
+  },
+  {
+   "addr": "0x4005927a",
+   "stock": "7203b2806c0a",
+   "op": "jmp",
+   "target": "smp_group"
+  },
+  {
+   "addr": "0x400dc496",
+   "stock": "7204202f0004",
+   "op": "jmp",
+   "target": "smp_name"
+  },
+  {
+   "addr": "0x400dc4bc",
+   "stock": "7204202f0004",
+   "op": "jmp",
+   "target": "smp_label"
+  },
+  {
+   "addr": "0x400dc4e2",
+   "stock": "7204202f0004",
+   "op": "jmp",
+   "target": "smp_hint"
+  },
+  {
+   "addr": "0x400dc2fe",
+   "stock": "2f027404202f0008",
+   "op": "jmp",
+   "target": "smp_permit"
+  },
+  {
+   "addr": "0x400c25f2",
+   "stock": "7204202f0004",
+   "op": "jmp",
+   "target": "smp_desc"
+  },
+  {
+   "addr": "0x400c2636",
+   "stock": "7204202f0004",
+   "op": "jmp",
+   "target": "smp_pagecount"
+  },
+  {
+   "addr": "0x400c2656",
+   "stock": "222f0008202f000c",
+   "op": "jmp",
+   "target": "smp_page"
+  },
+  {
+   "addr": "0x400dc196",
+   "stock": "202f000c226f0010",
+   "op": "jmp",
+   "target": "smp_param"
+  },
+  {
+   "addr": "0x4004b816",
+   "stock": "712800de6002",
+   "op": "jmp",
+   "target": "smp_reader"
+  },
+  {
+   "addr": "0x40031394",
+   "stock": "4ef94004b7f2",
+   "op": "keep2",
+   "target": "smp_real_reader"
+  },
+  {
+   "addr": "0x40036c24",
+   "stock": "772800de2f02",
+   "op": "jmp",
+   "target": "smp_owner"
+  },
+  {
+   "addr": "0x400dd3ea",
+   "stock": "7406",
+   "op": "bytes",
+   "kind": "code",
+   "new": "7407"
+  }
+ ],
+ "resources": {
+  "names": [
+   "machine-type:5",
+   "machine-list",
+   "sound-type-reader"
+  ]
+ },
+ "requires": [
+  "core"
+ ]
+}

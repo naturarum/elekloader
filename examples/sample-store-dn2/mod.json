@@ -1,0 +1,51 @@
+{
+ "id": "sample-store",
+ "version": "0.1",
+ "title": "SAMPLE machine: samples from USB to the +Drive to the DSP",
+ "category": "Examples",
+ "license": "GPL-2.0-or-later",
+ "author": "naturarum",
+ "description": "EXPERIMENT: emulator-tested only. The SAMPLE machine's sample image (at most 229,376 bytes: a directory of up to eight samples and their 16-bit frames) is received over USB in SysEx messages of our own (F0 7D 'D' 'W' 'S'), written to the +Drive at sector 0x7c0000 (3,968 MiB, above everything the stock OS reads or writes) and read back at power-on, and sent to the DSP through the tail of the SPI frame, where comp-link's compressor values travel otherwise. Nothing is sent unless the DSP answers (dn2-cfw's SM1B and later); with a stock DSP the mod only stores. Needs core. For dn2-cfw's SM01.",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": [
+  "hooks.s",
+  "store.c"
+ ],
+ "sites": [
+  {
+   "addr": "0x400cf922",
+   "stock": "4feffff448d70c04",
+   "op": "jmp",
+   "target": "smps_h_frame",
+   "note": "FUN_400cf922, the DSPI2 driver, at its entry: smps_frame(tx_len), then the two instructions and on at 0x400cf92a"
+  },
+  {
+   "addr": "0x4012197a",
+   "stock": "47f940207f9e",
+   "op": "jsr",
+   "target": "smps_h_sysex",
+   "note": "the SysEx router (MIDI task): lea 0x40207f9e,a3; smps_sysex(message, length, source), then the lea"
+  },
+  {
+   "addr": "0x400cf0f2",
+   "stock": "23c04243989c",
+   "op": "jsr",
+   "target": "smps_h_card",
+   "note": "the init task stores the card's status: the store, then smps_card_ready(status)"
+  }
+ ],
+ "resources": {
+  "names": [
+   "dspi2-driver-entry",
+   "sysex-router",
+   "card-ready",
+   "spi-tail-feed",
+   "dsp-reply:0xa9c-0xaab",
+   "card:0x7c0000-0x7c01c1"
+  ]
+ },
+ "requires": [
+  "core"
+ ]
+}
