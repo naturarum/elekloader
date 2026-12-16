@@ -30,6 +30,27 @@
  *    answer names its sequence, the samples first and the directory last, then compares the DSP's count and sum
  *    with its own. A piece not answered in 48 frames is counted; 16 of those, or three failed comparisons, end the
  *    feed as failed. It writes the tail only when the previous transfer has finished (DSPI2 SR bit 28), as comp-link.
+ * 4. 0.2, the memory check (dn2-cfw notes/SMP2-large-pool-probe.md; the DSP must be SM2A, whose link takes a 32-bit
+ *    word index and read frames): PROBE (body 1) starts it, PROBE (no body) asks how it stands. Eleven areas of
+ *    16 KB in the DSP's upper DDR, where a large pool would live (0x84000000-0x9D000000): one reference address,
+ *    the same address with each of the bits 20..28 turned over, and the last 16 KB of the range. Each is filled
+ *    with words of its own through the link; when all are written, all are read back by the DSP, which adds what it
+ *    finds to its sum as it adds what it writes; the sum it answers is compared after every frame. An address bit
+ *    that does nothing makes two areas one place, and the one written first then reads wrong: the check fails
+ *    (after eight answers in a row that do not fit) and names the area. It starts only from the page, never by itself, and not while a transfer or a feed runs; a
+ *    failed check holds every later feed until the power goes. It leaves the pool's own 224 KB alone.
+ *    CLEAR now also has the DSP forget its pool at once (the pool of SM2A is not zeroed at power-on).
+ * 5. 0.3, for the code-place probe (dn2-cfw notes/SMP2-large-pool-probe.md 8; the DSP must be SM3A, whose link
+ *    takes peek and call frames): X over USB, three things the Samples page asks for and one frame interrupt does:
+ *    peek (the sum of up to 12 words at a DSP address), call (a DSP routine by its address, with an argument; what
+ *    it returns), and scan (a range read 12 words a frame, expected to hold zeros: it ends at the first words that
+ *    do not). An answer is taken when two frames in a row show it. X (no body) asks how it stands. Not while a
+ *    transfer, a feed, a memory check or another X runs. The mod only relays: which addresses are read and which
+ *    routines are called is the page's business. For a test build on the owner's unit only.
+ *    Three more for that page, all of them reading only: SINK (any message: its length and the sum of its bytes
+ *    come back; the page times these to learn how long a message the OS delivers and how fast), CFPEEK (up to 48
+ *    bytes of the ColdFire's own memory, as bytes, 16-bit or 32-bit reads) and CARD (one +Drive sector read with
+ *    the stock driver into a buffer of its own; 40 of its bytes from an offset, with the sector's sum).
  */
 #include <stdint.h>
 
@@ -47,11 +68,12 @@ extern int32_t fw_card_write(u32 sector, u32 bytes, const void *buf);
 #define LK_REPLY 0xD5A2u
 #define LK_MAX 12u                          /* pool words a frame */
 #define SECTOR0 0x7c0000u
-#define VERSION 1u
+#define VERSION 1u                          /* the +Drive header's */
+#define PROTO 3u                            /* what HELLO answers: 2 knows PROBE, 3 knows X */
 
 enum { FD_IDLE, FD_WAITDSP, FD_RESET, FD_DATA, FD_VERIFY, FD_DONE, FD_FAILED };
 enum { S_OK, S_BAD, S_ORDER, S_SUM, S_CARD, S_BUSY };
-enum { C_HELLO = 1, C_BEGIN, C_WRITE, C_END, C_STATUS, C_CLEAR };
+enum { C_HELLO = 1, C_BEGIN, C_WRITE, C_END, C_STATUS, C_CLEAR, C_PROBE, C_X, C_SINK, C_CFPEEK, C_CARD };
 
 static u16 img[CAP_WORDS];
 static u32 img_words;                       /* the image held (0: none) */
@@ -68,7 +90,56 @@ static volatile struct {
     u32 phase;                              /* 0 the samples, 1 the directory */
     u32 frames, sum;                        /* answered so far */
     u32 ticks, timeouts, tries;
+    u32 only_reset;                         /* 0.2: CLEAR's feed: the reset frame and nothing more */
 } fd;
+
+/* 0.2: the memory check. Its areas as 32-bit word indices from the pool's start, 0x84000000 */
+enum { PB_IDLE, PB_WAITDSP, PB_WRITE, PB_READ, PB_PASS, PB_FAIL, PB_SILENT };
+#define PB_BASE 0x84000000u
+#define PB_REF 0x8C080000u
+#define PB_AREAS 11u
+#define PB_WORDS 4096u                      /* 16 KB an area */
+static volatile struct {
+    u32 state;
+    u32 area, off, n;                       /* the frame being sent: its area, the word in it, the count */
+    u32 frames, sum;                        /* what the DSP's answer must show once it takes this frame */
+    u32 done;                               /* frames answered */
+    u32 ticks, timeouts;
+    u32 got;                                /* the DSP's sum when it failed */
+    u32 bad;                                /* frames in a row whose answer did not fit */
+} pb;
+#define PB_BAD 8u                           /* that many in a row end the check as failed: one answer read while
+                                               the DSP was writing it must not */
+
+/* 0.3: X, one exchange with the DSP or a scan */
+enum { XS_IDLE, XS_WAITDSP, XS_RUN, XS_DONE, XS_FOUND, XS_REFUSED, XS_SILENT };
+enum { X_PEEK = 1, X_CALL, X_SCAN };
+static volatile struct {
+    u32 state;
+    u32 op;
+    u32 addr, n;                            /* the frame being sent: where, how many words (a call: its argument) */
+    u32 fn;                                 /* a call's routine */
+    u32 left;                               /* a scan: words after this frame */
+    u32 frames, sum;                        /* the DSP's counters before this frame */
+    u32 seen, same;                         /* the sum last seen with this frame's sequence, frames in a row */
+    u32 value;                              /* the answer: what the frame added to the DSP's sum */
+    u32 done;                               /* frames answered */
+    u32 ticks, timeouts;
+} xs;
+
+static u32 pb_addr(u32 a)
+{
+    if (a == 0)
+        return PB_REF;
+    if (a <= 9)
+        return PB_REF ^ (1u << (19 + a));   /* bits 20..28 */
+    return 0x9D000000u - 4 * PB_WORDS;
+}
+
+static u32 pb_word(u32 a, u32 i)
+{
+    return ((a + 1) * 0x01000193u + i) * 0x9E3779B1u ^ 0x5A5AA5A5u;
+}
 
 #define DSPI2_SR (*(volatile u32 *)0xEC03802Cu)
 #define TAIL ((volatile u16 *)0x80003a12u)                  /* the data half of PUSHR entry 0x540; entry i at + 4 i */
@@ -101,6 +172,57 @@ static void put_tail(u32 idx, u32 n, u32 cmd)
         t[8 + 2 * i] = (u16)w;
         sum += w;
     }
+    t[58] = (u16)~sum;
+}
+
+/* 0.2: a frame of the memory check: the area's words from off, written, or (rd) read back by the DSP. -> what the
+   frame adds to the DSP's sum when the memory holds what was written */
+static u32 put_probe(u32 a, u32 off, u32 n, u32 rd)
+{
+    volatile u16 *t = TAIL;
+    u32 idx = ((pb_addr(a) - PB_BASE) >> 2) + off;
+    u32 cnt = n | (rd ? 0x8000u : 0);
+    u32 sum = LK_MAGIC + fd.seq + (idx & 0xffffu) + cnt + (idx >> 16);
+    u32 add = idx, i, x;
+    t[0] = LK_MAGIC;
+    t[2] = (u16)fd.seq;
+    t[4] = (u16)idx;
+    t[6] = (u16)cnt;
+    for (i = 0; i < LK_MAX; i++) {
+        x = i < n ? pb_word(a, off + i) : 0;
+        if (i < n)
+            add += x;
+        if (rd)
+            x = 0;
+        t[8 + 4 * i] = (u16)x;
+        t[10 + 4 * i] = (u16)(x >> 16);
+        sum += (x & 0xffffu) + (x >> 16);
+    }
+    t[56] = (u16)(idx >> 16);
+    t[58] = (u16)~sum;
+    return add;
+}
+
+/* 0.3: X's frame: a peek of xs.n words at xs.addr, or a call of xs.fn with the argument xs.addr */
+static void put_x(void)
+{
+    volatile u16 *t = TAIL;
+    u32 a = xs.addr, call = xs.op == X_CALL;
+    u32 w3 = call ? 0 : (0x8000u | xs.n);
+    u32 w4 = call ? 2u : 0, fn = call ? xs.fn : 0;
+    u32 sum = LK_MAGIC + fd.seq + (a & 0xffffu) + w3 + w4 + (fn & 0xffffu) + (fn >> 16) + (a >> 16);
+    u32 i;
+    t[0] = LK_MAGIC;
+    t[2] = (u16)fd.seq;
+    t[4] = (u16)a;
+    t[6] = (u16)w3;
+    t[8] = (u16)w4;
+    t[10] = 0;
+    t[12] = (u16)fn;
+    t[14] = (u16)(fn >> 16);
+    for (i = 8; i < 28; i++)
+        t[2 * i] = 0;
+    t[56] = (u16)(a >> 16);
     t[58] = (u16)~sum;
 }
 
@@ -152,8 +274,154 @@ static void fd_start(void)
     fd.timeouts = 0;
     fd.tries = 0;
     fd.ticks = 0;
+    fd.only_reset = 0;
+    if (pb.state == PB_FAIL)                /* 0.2: nothing more into a memory that failed its check */
+        return;
+    if (pb.state != PB_PASS)
+        pb.state = PB_IDLE;
+    xs.state = XS_IDLE;
     if (img_words >= DIR_WORDS)
         fd.state = FD_WAITDSP;
+}
+
+/* 0.2: the DSP forgets its pool now (CLEAR): the reset frame alone */
+static void fd_forget(void)
+{
+    fd.state = FD_IDLE;
+    fd.timeouts = 0;
+    fd.tries = 0;
+    fd.ticks = 0;
+    fd.only_reset = 1;
+    fd.state = FD_WAITDSP;
+}
+
+/* 0.3: one frame of X, in the frame interrupt (the feed and the memory check are idle while it runs) */
+static void xs_frame(u32 have, u32 rseq, u32 rframes, u32 rsum)
+{
+    u32 st = xs.state, d;
+    if (st == XS_WAITDSP) {
+        if (have) {
+            xs.frames = rframes;
+            xs.sum = rsum;
+            fd.seq = rseq;
+            fd.seq = next_seq();
+            xs.same = 0;
+            xs.ticks = 0;
+            xs.state = XS_RUN;
+            put_x();
+            return;
+        }
+    } else if (have && rseq == fd.seq) {
+        if (xs.same && rsum == xs.seen)
+            xs.same++;
+        else
+            xs.same = 1;
+        xs.seen = rsum;
+        if (xs.same < 2)
+            return;
+        d = rsum - xs.sum;
+        xs.value = d;
+        if (rframes != xs.frames + 1) {     /* the DSP took the sequence but not the frame */
+            xs.state = XS_REFUSED;
+            return;
+        }
+        xs.done++;
+        if (xs.op != X_SCAN) {
+            xs.state = XS_DONE;
+            return;
+        }
+        if (d != 0) {
+            xs.state = XS_FOUND;
+            return;
+        }
+        if (xs.left == 0) {
+            xs.state = XS_DONE;
+            return;
+        }
+        xs.addr += 4 * xs.n;
+        xs.n = xs.left > LK_MAX ? LK_MAX : xs.left;
+        xs.left -= xs.n;
+        xs.frames = rframes;
+        xs.sum = rsum;
+        fd.seq = next_seq();
+        xs.same = 0;
+        xs.ticks = 0;
+        put_x();
+        return;
+    } else {
+        put_x();                            /* the same frame again until it is answered */
+    }
+    if (++xs.ticks > 48) {
+        xs.ticks = 0;
+        if (++xs.timeouts >= 16)
+            xs.state = XS_SILENT;
+    }
+}
+
+static void pb_next(void)
+{
+    pb.n = PB_WORDS - pb.off;
+    if (pb.n > LK_MAX)
+        pb.n = LK_MAX;
+}
+
+/* 0.2: one frame of the memory check, in the frame interrupt (the feed is idle while it runs) */
+static void pb_frame(u32 have, u32 rseq, u32 rframes, u32 rsum)
+{
+    u32 st = pb.state, rd;
+    if (st == PB_WAITDSP) {
+        if (have) {                         /* from where the DSP's counters stand now */
+            pb.frames = rframes;
+            pb.sum = rsum;
+            pb.area = 0;
+            pb.off = 0;
+            pb.done = 0;
+            pb_next();
+            fd.seq = rseq;
+            fd.seq = next_seq();
+            pb.ticks = 0;
+            pb.state = st = PB_WRITE;
+            pb.sum += put_probe(0, 0, pb.n, 0);
+            pb.frames++;
+            return;
+        }
+    } else if (have && rseq == fd.seq) {
+        if (rframes != pb.frames || rsum != pb.sum) {
+            if (++pb.bad >= PB_BAD) {
+                pb.got = rsum;
+                pb.state = PB_FAIL;
+            }
+            return;
+        }
+        pb.bad = 0;
+        pb.done++;
+        pb.ticks = 0;
+        pb.off += pb.n;
+        if (pb.off >= PB_WORDS) {
+            pb.off = 0;
+            if (++pb.area >= PB_AREAS) {
+                if (st == PB_READ) {
+                    pb.state = PB_PASS;
+                    return;
+                }
+                pb.area = 0;
+                pb.state = st = PB_READ;
+            }
+        }
+        pb_next();
+        fd.seq = next_seq();
+        pb.sum += put_probe(pb.area, pb.off, pb.n, st == PB_READ);
+        pb.frames++;
+        return;
+    } else {
+        rd = st == PB_READ;
+        put_probe(pb.area, pb.off, pb.n, rd);   /* the same frame again until it is answered */
+    }
+    if (++pb.ticks > 48) {
+        pb.ticks = 0;
+        if (++pb.timeouts >= 16)
+            pb.state = PB_SILENT;
+    }
 }
 
 void smps_frame(u32 tx_len, u32 tx_buf)
@@ -161,7 +429,9 @@ void smps_frame(u32 tx_len, u32 tx_buf)
     u32 st = fd.state;
     u32 have, rseq, rframes, rsum, i, s;
     const u16 *p;
-    if (st == FD_IDLE || st >= FD_DONE)
+    u32 probing = pb.state >= PB_WAITDSP && pb.state <= PB_READ;
+    u32 xing = xs.state == XS_WAITDSP || xs.state == XS_RUN;
+    if ((st == FD_IDLE || st >= FD_DONE) && !probing && !xing)
         return;
     if (tx_len != 0xa80 || tx_buf != 0x80005e60u)   /* the engine's frame only: the driver's other caller, the
                                                        test mode's handler, sends 0xa80 bytes of its own buffer */
@@ -172,6 +442,13 @@ void smps_frame(u32 tx_len, u32 tx_buf)
     rseq = REPLY[1];
     rframes = REPLY[2] | ((u32)REPLY[3] << 16);
     rsum = REPLY[4] | ((u32)REPLY[5] << 16);
+    if (st == FD_IDLE || st >= FD_DONE) {
+        if (probing)
+            pb_frame(have, rseq, rframes, rsum);
+        else
+            xs_frame(have, rseq, rframes, rsum);
+        return;
+    }
     if (st == FD_WAITDSP) {
         if (!have)
             return;
@@ -180,6 +457,10 @@ void smps_frame(u32 tx_len, u32 tx_buf)
     }
     if (st == FD_RESET) {
         if (have && rseq == fd.seq && rframes == 0 && rsum == 0) {
+            if (fd.only_reset) {
+                fd.state = FD_IDLE;
+                return;
+            }
             first_piece();
             fd.seq = next_seq();
             fd.ticks = 0;
@@ -310,6 +591,9 @@ void smps_card_ready(int32_t status)
 /* --- USB --- */
 static u8 out[64];
 static u8 plain[240];
+static u8 cbuf[512];                        /* 0.3: CARD's sector */
+static u32 cbuf_sector = 0xffffffffu;
+static int32_t cbuf_result;
 
 static void reply(u32 cmd, u32 status, const u8 *body, u32 n)
 {
@@ -335,10 +619,47 @@ static void reply(u32 cmd, u32 status, const u8 *body, u32 n)
     fw_sysex_send(out, k, 0, 2);
 }
 
+/* 0.2: how the memory check stands: its state, the area it is at (or failed in), the pass (0 writing, 1 reading),
+   frames answered and in all, the failing area's address, the sum expected and the DSP's */
+static void reply_probe(u32 status)
+{
+    u8 b[24];
+    u32 st = pb.state, a = pb.area, half = PB_AREAS * ((PB_WORDS + LK_MAX - 1) / LK_MAX);
+    if (a >= PB_AREAS)
+        a = PB_AREAS - 1;
+    b[0] = (u8)st;
+    b[1] = (u8)a;
+    b[2] = (u8)(pb.done >= half);           /* the second pass: reading back */
+    b[3] = (u8)PB_AREAS;
+    put32(b + 4, pb.done);
+    put32(b + 8, 2 * half);
+    put32(b + 12, pb_addr(a) + 4 * pb.off);
+    put32(b + 16, pb.sum);
+    put32(b + 20, pb.got);
+    reply(C_PROBE, status, b, 24);
+}
+
+/* 0.3: how X stands: its state and what was asked, frames answered, the address it is at (a scan: where the words
+   that are not zero begin), the value (what the last frame added to the DSP's sum), words still to scan */
+static void reply_x(u32 status)
+{
+    u8 b[24];
+    b[0] = (u8)xs.state;
+    b[1] = (u8)xs.op;
+    b[2] = (u8)xs.n;
+    b[3] = 0;
+    put32(b + 4, xs.done);
+    put32(b + 8, xs.addr);
+    put32(b + 12, xs.value);
+    put32(b + 16, xs.left);
+    put32(b + 20, xs.fn);
+    reply(C_X, status, b, 24);
+}
+
 static void reply_state(u32 cmd, u32 status)
 {
     u8 b[24];
-    b[0] = VERSION;
+    b[0] = PROTO;
     b[1] = (u8)rx_on;
     b[2] = (u8)fd.state;
     b[3] = (u8)card_result;
@@ -352,7 +673,7 @@ static void reply_state(u32 cmd, u32 status)
 
 void smps_sysex(const u8 *m, u32 len, u32 source)
 {
-    u32 cmd, n = 0, i, j, off, words, status = S_OK;
+    u32 cmd, n = 0, i, j, off, words, status = S_OK, st;
     u8 hi;
     if (len < 7 || m[0] != 0xF0 || m[1] != 0x7D || m[2] != 'D' || m[3] != 'W' || m[4] != 'S' || m[len - 1] != 0xF7)
         return;
@@ -361,6 +682,16 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
     cmd = m[5];
     if (cmd > 0x3F)                         /* not a command of ours; its answer would hold a status byte */
         return;
+    if (cmd == C_SINK) {                    /* 0.3: any length: the message's length and the sum of its bytes */
+        u8 b[8];
+        j = 0;
+        for (i = 0; i < len; i++)
+            j += m[i];
+        put32(b, len);
+        put32(b + 4, j);
+        reply(cmd, S_OK, b, 8);
+        return;
+    }
     for (i = 6; i + 1 < len; i += 8) {
         hi = m[i];
         for (j = 1; j < 8 && i + j + 1 < len; j++) {
@@ -425,7 +756,103 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
         card_result = fw_card_write(SECTOR0, 512, hdr);
         if (card_result != 0)
             status = S_CARD;
+        fd_forget();
         reply_state(cmd, status);
+    } else if (cmd == C_PROBE) {
+        if (n >= 1 && plain[0] == 1) {
+            st = fd.state;
+            if (rx_on || (st != FD_IDLE && st < FD_DONE) || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
+                || xs.state == XS_WAITDSP || xs.state == XS_RUN) {
+                status = S_BUSY;
+            } else {
+                pb.timeouts = 0;
+                pb.ticks = 0;
+                pb.done = 0;
+                pb.got = 0;
+                pb.bad = 0;
+                pb.area = 0;
+                pb.off = 0;
+                pb.state = PB_WAITDSP;
+            }
+        }
+        reply_probe(status);
+    } else if (cmd == C_CFPEEK) {
+        /* body: an address, a width (1, 2 or 4 bytes a read), a count; at most 48 bytes in all */
+        u8 b[48];
+        const volatile u8 *a8;
+        off = n >= 6 ? get32(plain) : 0;
+        j = n >= 6 ? plain[4] : 0;
+        words = n >= 6 ? plain[5] : 0;
+        if ((j != 1 && j != 2 && j != 4) || words < 1 || j * words > 48 || (off & (j - 1))) {
+            reply(cmd, S_BAD, 0, 0);
+        } else {
+            for (i = 0; i < words; i++) {
+                a8 = (const volatile u8 *)(off + j * i);
+                if (j == 1) {
+                    b[i] = *a8;
+                } else if (j == 2) {
+                    st = *(const volatile u16 *)a8;
+                    b[2 * i] = (u8)(st >> 8);
+                    b[2 * i + 1] = (u8)st;
+                } else {
+                    put32(b + 4 * i, *(const volatile u32 *)a8);
+                }
+            }
+            reply(cmd, S_OK, b, j * words);
+        }
+    } else if (cmd == C_CARD) {
+        /* body: a sector, an offset in it (0..472): the read's result, the sector's byte sum, 40 bytes from there */
+        u8 b[48];
+        off = n >= 6 ? get32(plain) : 0;
+        words = n >= 6 ? ((u32)plain[4] << 8) | plain[5] : 0;
+        if (n < 6 || words > 472) {
+            reply(cmd, S_BAD, 0, 0);
+        } else {
+            if (off != cbuf_sector) {
+                cbuf_result = fw_card_read(off, 512, cbuf);
+                cbuf_sector = cbuf_result == 0 ? off : 0xffffffffu;
+            }
+            j = 0;
+            for (i = 0; i < 512; i++)
+                j += cbuf[i];
+            put32(b, (u32)cbuf_result);
+            put32(b + 4, j);
+            for (i = 0; i < 40; i++)
+                b[8 + i] = cbuf[words + i];
+            reply(cmd, cbuf_result == 0 ? S_OK : S_CARD, b, 48);
+        }
+    } else if (cmd == C_X) {
+        /* body: the operation, then three 32-bit numbers: peek: address, words (1..12); call: argument, 0, the
+           routine's code address; scan: address, words */
+        if (n >= 13) {
+            st = fd.state;
+            i = get32(plain + 5);
+            if (rx_on || (st != FD_IDLE && st < FD_DONE) || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
+                || xs.state == XS_WAITDSP || xs.state == XS_RUN) {
+                status = S_BUSY;
+            } else if (plain[0] < X_PEEK || plain[0] > X_SCAN || (plain[0] == X_PEEK && (i < 1 || i > LK_MAX))
+                       || (plain[0] == X_SCAN && i < 1) || (get32(plain + 1) & 3u && plain[0] != X_CALL)) {
+                status = S_BAD;
+            } else {
+                xs.op = plain[0];
+                xs.addr = get32(plain + 1);
+                xs.fn = get32(plain + 9);
+                xs.left = 0;
+                xs.n = i;
+                if (plain[0] == X_SCAN) {
+                    xs.n = i > LK_MAX ? LK_MAX : i;
+                    xs.left = i - xs.n;
+                }
+                if (plain[0] == X_CALL)
+                    xs.n = 0;
+                xs.done = 0;
+                xs.value = 0;
+                xs.timeouts = 0;
+                xs.ticks = 0;
+                xs.state = XS_WAITDSP;
+            }
+        }
+        reply_x(status);
     } else {
         reply(cmd, S_BAD, 0, 0);
     }
