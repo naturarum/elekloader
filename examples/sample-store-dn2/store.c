@@ -65,6 +65,20 @@
  *    - X knows a fourth operation, arm: the engine copy at a code address starts to play type 5 (address 0: none);
  *    - the memory check reads back with peeks (SM4A's link has no read frame of SM2A's kind), and, since one of its
  *      areas (0x84080000) now lies inside the pool, a check that passed is followed by a feed of the image held.
+ * 7. 0.5, for dn2-cfw's SM05 (notes/SMP7-engine-home-and-fast-link.md; the DSP must be SM5A, whose engine plays from
+ *    power-on and whose link builds no call or arm frame):
+ *    - X no longer sends a call or an arm (refused here as well); two new operations, LP on and LP off, have the DSP
+ *      turn link port 0 on as a receiver (its DMA writing what arrives to the pool's range at a word index, as many
+ *      words as asked) and off again;
+ *    - LP (command 12), the ColdFire's half of the Digitakt's page link: stock 1.12 sets the Rapid GPIO block up at
+ *      start-up (0x400cf618: bits 15-8 data out, bit 7 the clock out, bit 0 the receiver's ready in) and never uses
+ *      it. LP with a count and a seed sends that many words of a known pattern (lp_word), 512 a frame, in the frame
+ *      interrupt: for each word it waits for ready (a bounded number of reads; if ready does not come, it tries
+ *      again next frame, and after 1,500 such frames in a row, about a second, it stops), then puts the four bytes on bits 15-8, low
+ *      byte first, each with the clock high and then low (the receiver latches on the falling edge), as stock's own
+ *      sender 0x400cf2dc does; stock's waits for ready without end, so it is never called. LP (no body) asks how it
+ *      stands, LP 2 stops it. Not while a transfer, a feed, a check or an X runs, and none of those while it runs;
+ *    - WRITE takes pieces of up to 7,000 words (the OS delivers messages of 16 KB to the router: SM04's readings).
  */
 #include <stdint.h>
 
@@ -83,11 +97,12 @@ extern int32_t fw_card_write(u32 sector, u32 bytes, const void *buf);
 #define LK_MAX 12u                          /* pool words a frame */
 #define SECTOR0 0x7c0000u
 #define VERSION 2u                          /* the +Drive header's */
-#define PROTO 4u                            /* what HELLO answers: 2 knows PROBE, 3 knows X, 4 the 'DWS2' image and arm */
+#define PROTO 5u                            /* what HELLO answers: 2 knows PROBE, 3 knows X, 4 the 'DWS2' image and arm,
+                                               5 LP and long WRITEs, no call or arm */
 
 enum { FD_IDLE, FD_WAITDSP, FD_RESET, FD_DATA, FD_VERIFY, FD_DONE, FD_FAILED };
 enum { S_OK, S_BAD, S_ORDER, S_SUM, S_CARD, S_BUSY };
-enum { C_HELLO = 1, C_BEGIN, C_WRITE, C_END, C_STATUS, C_CLEAR, C_PROBE, C_X, C_SINK, C_CFPEEK, C_CARD };
+enum { C_HELLO = 1, C_BEGIN, C_WRITE, C_END, C_STATUS, C_CLEAR, C_PROBE, C_X, C_SINK, C_CFPEEK, C_CARD, C_LP };
 
 #define img ((u16 *)0x46800000u)            /* 0.4: the image, in the region mod.json claims (16 MB) */
 static u32 img_words;                       /* the image held (0: none) */
@@ -127,7 +142,7 @@ static volatile struct {
 
 /* 0.3: X, one exchange with the DSP or a scan */
 enum { XS_IDLE, XS_WAITDSP, XS_RUN, XS_DONE, XS_FOUND, XS_REFUSED, XS_SILENT };
-enum { X_PEEK = 1, X_CALL, X_SCAN, X_ARM };
+enum { X_PEEK = 1, X_CALL, X_SCAN, X_ARM, X_LPON, X_LPOFF };
 static volatile struct {
     u32 state;
     u32 op;
@@ -223,9 +238,9 @@ static u32 put_probe(u32 a, u32 off, u32 n, u32 rd)
 static void put_x(void)
 {
     volatile u16 *t = TAIL;
-    u32 a = xs.addr, call = xs.op == X_CALL || xs.op == X_ARM;
+    u32 a = xs.addr, call = xs.op >= X_LPON;            /* 0.5: a command frame: LP on (4) or off (5) */
     u32 w3 = call ? 0 : (0x8000u | xs.n);
-    u32 w4 = xs.op == X_ARM ? 3u : call ? 2u : 0, fn = call ? xs.fn : 0;
+    u32 w4 = xs.op == X_LPON ? 4u : xs.op == X_LPOFF ? 5u : 0, fn = xs.op == X_LPON ? xs.fn : 0;
     u32 sum = LK_MAGIC + fd.seq + (a & 0xffffu) + w3 + w4 + (fn & 0xffffu) + (fn >> 16) + (a >> 16);
     u32 i;
     t[0] = LK_MAGIC;
@@ -463,6 +478,50 @@ static void knobs(void)
                 f[((0xdau + 0x92u * v) >> 1) + k] = RAW16(v, 25u + k);
 }
 
+/* 0.5: LP, the ColdFire's half of the page link (the header, 7) */
+#define RGPIO_DATA (*(volatile u16 *)0x8c000002u)
+enum { LS_IDLE, LS_SEND, LS_DONE, LS_STALLED, LS_STOPPED };
+#define LS_CHUNK 512u                       /* words a frame: 2 KB, about 3 MB/s at most at 1,500 frames a second */
+#define LS_WAIT 2000u                       /* reads of the ready line before a word waits for the next frame */
+#define LS_STALL 1500u                      /* frames in a row without ready: about a second, then it stops */
+static volatile struct {
+    u32 state;
+    u32 count, sent, seed;
+    u32 frames;                             /* frames it has sent in */
+    u32 stalls, waited;                     /* frames that found no ready (in a row, in all) */
+} ls;
+
+static u32 lp_word(u32 seed, u32 i)
+{
+    return ((seed + i) * 0x9E3779B1u) ^ 0xA5A5A5A5u;
+}
+
+static void ls_frame(void)
+{
+    u32 i, t, w, k, b;
+    ls.frames++;
+    for (i = 0; i < LS_CHUNK && ls.sent < ls.count; i++) {
+        for (t = LS_WAIT; t != 0 && !(RGPIO_DATA & 1u); t--)
+            ;
+        if (t == 0) {
+            ls.waited++;
+            if (++ls.stalls >= LS_STALL)
+                ls.state = LS_STALLED;
+            return;
+        }
+        ls.stalls = 0;
+        w = lp_word(ls.seed, ls.sent);
+        for (k = 0; k < 4; k++) {
+            b = (w >> (8 * k)) & 0xffu;
+            RGPIO_DATA = (u16)((b << 8) | 0x80u);
+            RGPIO_DATA = (u16)(b << 8);
+        }
+        ls.sent++;
+    }
+    if (ls.sent >= ls.count)
+        ls.state = LS_DONE;
+}
+
 void smps_frame(u32 tx_len, u32 tx_buf)
 {
     u32 st = fd.state;
@@ -470,8 +529,11 @@ void smps_frame(u32 tx_len, u32 tx_buf)
     const u16 *p;
     u32 probing = pb.state >= PB_WAITDSP && pb.state <= PB_READ;
     u32 xing = xs.state == XS_WAITDSP || xs.state == XS_RUN;
-    if (tx_len == 0xa80 && tx_buf == 0x80005e60u)
+    if (tx_len == 0xa80 && tx_buf == 0x80005e60u) {
         knobs();
+        if (ls.state == LS_SEND)
+            ls_frame();
+    }
     if ((st == FD_IDLE || st >= FD_DONE) && !probing && !xing)
         return;
     if (tx_len != 0xa80 || tx_buf != 0x80005e60u)   /* the engine's frame only: the driver's other caller, the
@@ -633,7 +695,7 @@ void smps_card_ready(int32_t status)
 
 /* --- USB --- */
 static u8 out[64];
-static u8 plain[240];
+static u8 plain[14336];                    /* 0.5: a WRITE of up to 7,000 words (16 KB on the wire) */
 static u8 cbuf[512];                        /* 0.3: CARD's sector */
 static u32 cbuf_sector = 0xffffffffu;
 static int32_t cbuf_result;
@@ -751,6 +813,8 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
         words = n >= 4 ? get32(plain) : 0;
         if (words < DIR_WORDS || words > CAP_WORDS || (words & 1)) {
             status = S_BAD;
+        } else if (ls.state == LS_SEND) {
+            status = S_BUSY;                /* 0.5 */
         } else {
             fd.state = FD_IDLE;
             img_words = 0;
@@ -807,7 +871,7 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
         if (n >= 1 && plain[0] == 1) {
             st = fd.state;
             if (rx_on || (st != FD_IDLE && st < FD_DONE) || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
-                || xs.state == XS_WAITDSP || xs.state == XS_RUN) {
+                || xs.state == XS_WAITDSP || xs.state == XS_RUN || ls.state == LS_SEND) {
                 status = S_BUSY;
             } else {
                 pb.timeouts = 0;
@@ -867,15 +931,17 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
             reply(cmd, cbuf_result == 0 ? S_OK : S_CARD, b, 48);
         }
     } else if (cmd == C_X) {
-        /* body: the operation, then three 32-bit numbers: peek: address, words (1..12); call: argument, 0, the
-           routine's code address; scan: address, words; arm (0.4): 0, 0, the engine copy's code address (0: none) */
+        /* body: the operation, then three 32-bit numbers: peek: address, words (1..12); scan: address, words;
+           0.5: LP on: the pool word index the port's DMA writes to, 0, the words (1..0x40000); LP off. Call and arm
+           (0.3, 0.4) are refused */
         if (n >= 13) {
             st = fd.state;
             i = get32(plain + 5);
             if (rx_on || (st != FD_IDLE && st < FD_DONE) || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
-                || xs.state == XS_WAITDSP || xs.state == XS_RUN) {
+                || xs.state == XS_WAITDSP || xs.state == XS_RUN || ls.state == LS_SEND) {
                 status = S_BUSY;
-            } else if (plain[0] < X_PEEK || plain[0] > X_ARM || (plain[0] == X_PEEK && (i < 1 || i > LK_MAX))
+            } else if (plain[0] < X_PEEK || plain[0] > X_LPOFF || plain[0] == X_CALL || plain[0] == X_ARM
+                       || (plain[0] == X_PEEK && (i < 1 || i > LK_MAX))
                        || (plain[0] == X_SCAN && i < 1)
                        || (get32(plain + 1) & 3u && (plain[0] == X_PEEK || plain[0] == X_SCAN))) {
                 status = S_BAD;
@@ -889,10 +955,8 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
                     xs.n = i > LK_MAX ? LK_MAX : i;
                     xs.left = i - xs.n;
                 }
-                if (plain[0] == X_CALL || plain[0] == X_ARM)
+                if (plain[0] >= X_LPON)
                     xs.n = 0;
-                if (plain[0] == X_ARM)
-                    xs.addr = 0;
                 xs.done = 0;
                 xs.value = 0;
                 xs.timeouts = 0;
@@ -901,6 +965,39 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
             }
         }
         reply_x(status);
+    } else if (cmd == C_LP) {
+        /* 0.5. body: 1, words (1..0x40000), seed: start; 2: stop; none: how it stands */
+        if (n >= 9 && plain[0] == 1) {
+            st = fd.state;
+            words = get32(plain + 1);
+            if (rx_on || (st != FD_IDLE && st < FD_DONE) || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
+                || xs.state == XS_WAITDSP || xs.state == XS_RUN || ls.state == LS_SEND) {
+                status = S_BUSY;
+            } else if (words < 1 || words > 0x40000u) {
+                status = S_BAD;
+            } else {
+                ls.count = words;
+                ls.seed = get32(plain + 5);
+                ls.sent = 0;
+                ls.frames = 0;
+                ls.stalls = 0;
+                ls.waited = 0;
+                ls.state = LS_SEND;
+            }
+        } else if (n >= 1 && plain[0] == 2) {
+            if (ls.state == LS_SEND)
+                ls.state = LS_STOPPED;
+        }
+        {
+            u8 b[24];
+            put32(b, ((u32)(u8)ls.state << 24) | (RGPIO_DATA & 0xffffu));
+            put32(b + 4, ls.count);
+            put32(b + 8, ls.sent);
+            put32(b + 12, ls.frames);
+            put32(b + 16, ls.waited);
+            put32(b + 20, ls.seed);
+            reply(cmd, status, b, 24);
+        }
     } else {
         reply(cmd, S_BAD, 0, 0);
     }
