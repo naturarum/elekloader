@@ -1,11 +1,11 @@
 {
  "id": "sample-store",
- "version": "0.3",
+ "version": "0.4",
  "title": "SAMPLE machine: samples from USB to the +Drive to the DSP",
  "category": "Examples",
  "license": "GPL-2.0-or-later",
  "author": "naturarum",
- "description": "EXPERIMENT: emulator-tested only. The SAMPLE machine's sample image (at most 229,376 bytes: a directory of up to eight samples and their 16-bit frames) is received over USB in SysEx messages of our own (F0 7D 'D' 'W' 'S'), written to the +Drive at sector 0x7c0000 (3,968 MiB, above everything the stock OS reads or writes) and read back at power-on, and sent to the DSP through the tail of the SPI frame, where comp-link's compressor values travel otherwise. Nothing is sent unless the DSP answers (dn2-cfw's SM1B and later); with a stock DSP the mod only stores. Needs core. Played on the unit in dn2-cfw's SM01 (0.1). 0.2 adds a memory check of the DSP's upper DDR (PROBE: marked areas written and read back through the link, which needs dn2-cfw's SM2A as the DSP) and has the DSP forget its pool on CLEAR; for dn2-cfw's probe build SM02. 0.3 adds X (peek, call and scan through the link, which needs dn2-cfw's SM3A as the DSP), a relay for the Samples page's code-place probe; for dn2-cfw's probe build SM03, a test build for the owner's unit only.",
+ "description": "EXPERIMENT: emulator-tested only. The SAMPLE machine's sample image (at most 229,376 bytes: a directory of up to eight samples and their 16-bit frames) is received over USB in SysEx messages of our own (F0 7D 'D' 'W' 'S'), written to the +Drive at sector 0x7c0000 (3,968 MiB, above everything the stock OS reads or writes) and read back at power-on, and sent to the DSP through the tail of the SPI frame, where comp-link's compressor values travel otherwise. Nothing is sent unless the DSP answers (dn2-cfw's SM1B and later); with a stock DSP the mod only stores. Needs core. Played on the unit in dn2-cfw's SM01 (0.1). 0.2 adds a memory check of the DSP's upper DDR (PROBE: marked areas written and read back through the link, which needs dn2-cfw's SM2A as the DSP) and has the DSP forget its pool on CLEAR; for dn2-cfw's probe build SM02. 0.3 adds X (peek, call and scan through the link, which needs dn2-cfw's SM3A as the DSP), a relay for the Samples page's code-place probe; for dn2-cfw's probe build SM03, a test build for the owner's unit only. 0.4: the image is the engine's 'DWS2' pool (up to 64 named samples, at most 16 MB), held in a claimed region of the DDR (0x46800000-0x47800000) and on the +Drive under a 'DWS2' header; SAMPLE's knobs are sent to the DSP unsmoothed (the frame's words of SYN slots 25-32 rewritten from the raw row for every voice slot of type 5); X can arm an engine copy; the memory check reads back with peeks. Needs dn2-cfw's SM4A as the DSP (it answers with a magic of its own); for dn2-cfw's SM04, a test build for the owner's unit only.",
  "device": "digitone-mk2",
  "os": "1.12",
  "sources": [
@@ -42,7 +42,15 @@
    "card-ready",
    "spi-tail-feed",
    "dsp-reply:0xa9c-0xaab",
-   "card:0x7c0000-0x7c01c1"
+   "card:0x7c0000-0x7c8001",
+   "frame-voice-rows:type5"
+  ],
+  "regions": [
+   {
+    "name": "sample-image",
+    "lo": "0x46800000",
+    "hi": "0x47800000"
+   }
   ]
  },
  "requires": [

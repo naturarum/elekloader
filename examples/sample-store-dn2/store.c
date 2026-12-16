@@ -51,6 +51,20 @@
  *    come back; the page times these to learn how long a message the OS delivers and how fast), CFPEEK (up to 48
  *    bytes of the ColdFire's own memory, as bytes, 16-bit or 32-bit reads) and CARD (one +Drive sector read with
  *    the stock driver into a buffer of its own; 40 of its bytes from an offset, with the sector's sum).
+ * 6. 0.4, for dn2-cfw's SM04 (notes/SMP6-sample-page-and-one-build.md; the DSP must be SM4A, which answers with a
+ *    magic of its own; with any other DSP this version only stores):
+ *    - the image is the engine's 'DWS2' pool (dn2-cfw tools/dspsplice/src/smp/smp_eng.h: a directory of up to 64
+ *      samples with names, 1,028 16-bit words, then the frames), at most 16 MB, held in a region of the DDR the
+ *      device profile leaves to mods (0x46800000, claimed in mod.json) instead of the linker's megabyte; the
+ *      +Drive header is 'DWS2', version 2 (an image of 0.1 to 0.3 on the card is not read). sample-machine 0.2
+ *      reads the sample names from the same region. The feed's word index is 32 bits wide (word 28 its high half);
+ *    - SAMPLE's knobs reach the DSP unsmoothed: stock smooths every word of every voice's row on its way into the
+ *      frame (0x400db28e: one pole, 3 % a block), so a sample choice or a start point would glide from whatever the
+ *      voice slot held before. For each voice slot whose machine is 5 the frame's eight words of SYN slots 25..32
+ *      are written again from the raw row (0x80003b12 + 0xca v + 2 k), every frame, before the driver takes it;
+ *    - X knows a fourth operation, arm: the engine copy at a code address starts to play type 5 (address 0: none);
+ *    - the memory check reads back with peeks (SM4A's link has no read frame of SM2A's kind), and, since one of its
+ *      areas (0x84080000) now lies inside the pool, a check that passed is followed by a feed of the image held.
  */
 #include <stdint.h>
 
@@ -62,20 +76,20 @@ extern unsigned char fw_sysex_send(const void *data, unsigned length, const void
 extern int32_t fw_card_read(u32 sector, u32 bytes, void *buf);
 extern int32_t fw_card_write(u32 sector, u32 bytes, const void *buf);
 
-#define CAP_WORDS 114688u                   /* SMP_POOL_BYTES / 2 */
-#define DIR_WORDS 52u                       /* 2 x SMP_DIR_WORDS */
+#define CAP_WORDS 0x800000u                 /* SMP2_POOL_BYTES / 2: 16 MB */
+#define DIR_WORDS 1028u                     /* 2 x SMP2_DIR_WORDS */
 #define LK_MAGIC 0xD5A1u
-#define LK_REPLY 0xD5A2u
+#define LK_REPLY 0xD5A4u                    /* 0.4: SM4A's answer (SMP_LK_REPLY4) */
 #define LK_MAX 12u                          /* pool words a frame */
 #define SECTOR0 0x7c0000u
-#define VERSION 1u                          /* the +Drive header's */
-#define PROTO 3u                            /* what HELLO answers: 2 knows PROBE, 3 knows X */
+#define VERSION 2u                          /* the +Drive header's */
+#define PROTO 4u                            /* what HELLO answers: 2 knows PROBE, 3 knows X, 4 the 'DWS2' image and arm */
 
 enum { FD_IDLE, FD_WAITDSP, FD_RESET, FD_DATA, FD_VERIFY, FD_DONE, FD_FAILED };
 enum { S_OK, S_BAD, S_ORDER, S_SUM, S_CARD, S_BUSY };
 enum { C_HELLO = 1, C_BEGIN, C_WRITE, C_END, C_STATUS, C_CLEAR, C_PROBE, C_X, C_SINK, C_CFPEEK, C_CARD };
 
-static u16 img[CAP_WORDS];
+#define img ((u16 *)0x46800000u)            /* 0.4: the image, in the region mod.json claims (16 MB) */
 static u32 img_words;                       /* the image held (0: none) */
 static u32 img_sum;
 static u32 rx_total, rx_have, rx_on;
@@ -113,7 +127,7 @@ static volatile struct {
 
 /* 0.3: X, one exchange with the DSP or a scan */
 enum { XS_IDLE, XS_WAITDSP, XS_RUN, XS_DONE, XS_FOUND, XS_REFUSED, XS_SILENT };
-enum { X_PEEK = 1, X_CALL, X_SCAN };
+enum { X_PEEK = 1, X_CALL, X_SCAN, X_ARM };
 static volatile struct {
     u32 state;
     u32 op;
@@ -155,13 +169,14 @@ static void put_tail(u32 idx, u32 n, u32 cmd)
 {
     volatile u16 *t = TAIL;
     const u16 *src = img + 2 * idx;
-    u32 sum = LK_MAGIC + fd.seq + idx + n;
+    u32 sum = LK_MAGIC + fd.seq + (idx & 0xffffu) + n + (idx >> 16);
     u32 i, w;
     t[0] = LK_MAGIC;
     t[2] = (u16)fd.seq;
     t[4] = (u16)idx;
     t[6] = (u16)n;
-    for (i = 0; i < 2 * LK_MAX + 1; i++) {
+    t[56] = (u16)(idx >> 16);               /* 0.4: the index's high half */
+    for (i = 0; i < 2 * LK_MAX; i++) {
         w = 0;
         if (n == 0) {
             if (i == 0)
@@ -180,10 +195,11 @@ static void put_tail(u32 idx, u32 n, u32 cmd)
 static u32 put_probe(u32 a, u32 off, u32 n, u32 rd)
 {
     volatile u16 *t = TAIL;
-    u32 idx = ((pb_addr(a) - PB_BASE) >> 2) + off;
+    u32 idx = rd ? pb_addr(a) + 4 * off     /* 0.4: read back with a peek at the address */
+                 : ((pb_addr(a) - PB_BASE) >> 2) + off;
     u32 cnt = n | (rd ? 0x8000u : 0);
     u32 sum = LK_MAGIC + fd.seq + (idx & 0xffffu) + cnt + (idx >> 16);
-    u32 add = idx, i, x;
+    u32 add = rd ? 0 : idx, i, x;
     t[0] = LK_MAGIC;
     t[2] = (u16)fd.seq;
     t[4] = (u16)idx;
@@ -207,9 +223,9 @@ static u32 put_probe(u32 a, u32 off, u32 n, u32 rd)
 static void put_x(void)
 {
     volatile u16 *t = TAIL;
-    u32 a = xs.addr, call = xs.op == X_CALL;
+    u32 a = xs.addr, call = xs.op == X_CALL || xs.op == X_ARM;
     u32 w3 = call ? 0 : (0x8000u | xs.n);
-    u32 w4 = call ? 2u : 0, fn = call ? xs.fn : 0;
+    u32 w4 = xs.op == X_ARM ? 3u : call ? 2u : 0, fn = call ? xs.fn : 0;
     u32 sum = LK_MAGIC + fd.seq + (a & 0xffffu) + w3 + w4 + (fn & 0xffffu) + (fn >> 16) + (a >> 16);
     u32 i;
     t[0] = LK_MAGIC;
@@ -402,6 +418,15 @@ static void pb_frame(u32 have, u32 rseq, u32 rframes, u32 rsum)
             if (++pb.area >= PB_AREAS) {
                 if (st == PB_READ) {
                     pb.state = PB_PASS;
+                    /* 0.4 (the review of 2026-12-16): one of the check's areas, 0x84080000, lies inside the 16 MB
+                       pool, so a check that ran after a feed has written over sample data: feed the image again */
+                    if (img_words >= DIR_WORDS) {
+                        fd.timeouts = 0;
+                        fd.tries = 0;
+                        fd.ticks = 0;
+                        fd.only_reset = 0;
+                        fd.state = FD_WAITDSP;
+                    }
                     return;
                 }
                 pb.area = 0;
@@ -424,6 +449,20 @@ static void pb_frame(u32 have, u32 rseq, u32 rframes, u32 rsum)
     }
 }
 
+/* 0.4: SAMPLE's knobs unsmoothed: for each voice slot of machine type 5, the frame's words of SYN slots 25..32 from
+   the raw row (the header has why) */
+#define FRAME16 ((volatile u16 *)0x80005e60u)
+#define RAW16(v, k) (*(const volatile u16 *)(0x80003b12u + 0xcau * (v) + 2u * (k)))
+static void knobs(void)
+{
+    volatile u16 *f = FRAME16;
+    u32 v, k;
+    for (v = 0; v < 16; v++)
+        if (f[(0x94u >> 1) + v] == 5u)
+            for (k = 0; k < 8; k++)
+                f[((0xdau + 0x92u * v) >> 1) + k] = RAW16(v, 25u + k);
+}
+
 void smps_frame(u32 tx_len, u32 tx_buf)
 {
     u32 st = fd.state;
@@ -431,6 +470,8 @@ void smps_frame(u32 tx_len, u32 tx_buf)
     const u16 *p;
     u32 probing = pb.state >= PB_WAITDSP && pb.state <= PB_READ;
     u32 xing = xs.state == XS_WAITDSP || xs.state == XS_RUN;
+    if (tx_len == 0xa80 && tx_buf == 0x80005e60u)
+        knobs();
     if ((st == FD_IDLE || st >= FD_DONE) && !probing && !xing)
         return;
     if (tx_len != 0xa80 || tx_buf != 0x80005e60u)   /* the engine's frame only: the driver's other caller, the
@@ -546,7 +587,7 @@ static int32_t card_save(void)
     hdr[0] = 'D';
     hdr[1] = 'W';
     hdr[2] = 'S';
-    hdr[3] = '1';
+    hdr[3] = '2';
     put32(hdr + 4, VERSION);
     put32(hdr + 8, img_words);
     put32(hdr + 12, img_sum);
@@ -560,7 +601,7 @@ static int32_t card_load(void)
     img_words = 0;
     if (r != 0)
         return r;
-    if (hdr[0] != 'D' || hdr[1] != 'W' || hdr[2] != 'S' || hdr[3] != '1' || get32(hdr + 4) != VERSION)
+    if (hdr[0] != 'D' || hdr[1] != 'W' || hdr[2] != 'S' || hdr[3] != '2' || get32(hdr + 4) != VERSION)
         return 1;
     words = get32(hdr + 8);
     if (words < DIR_WORDS || words > CAP_WORDS || (words & 1))
@@ -586,6 +627,8 @@ void smps_card_ready(int32_t status)
     card_result = status ? status : card_load();
     if (card_result == 0)
         fd_start();
+    else
+        img[0] = img[1] = 0;                /* 0.4: the region holds noise at power-on: no directory for the names */
 }
 
 /* --- USB --- */
@@ -711,6 +754,7 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
         } else {
             fd.state = FD_IDLE;
             img_words = 0;
+            img[0] = img[1] = 0;
             rx_total = words;
             rx_have = 0;
             rx_on = 1;
@@ -751,6 +795,7 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
         rx_on = 0;
         img_words = 0;
         img_sum = 0;
+        img[0] = img[1] = 0;
         for (i = 0; i < 512; i++)
             hdr[i] = 0;
         card_result = fw_card_write(SECTOR0, 512, hdr);
@@ -823,15 +868,16 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
         }
     } else if (cmd == C_X) {
         /* body: the operation, then three 32-bit numbers: peek: address, words (1..12); call: argument, 0, the
-           routine's code address; scan: address, words */
+           routine's code address; scan: address, words; arm (0.4): 0, 0, the engine copy's code address (0: none) */
         if (n >= 13) {
             st = fd.state;
             i = get32(plain + 5);
             if (rx_on || (st != FD_IDLE && st < FD_DONE) || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
                 || xs.state == XS_WAITDSP || xs.state == XS_RUN) {
                 status = S_BUSY;
-            } else if (plain[0] < X_PEEK || plain[0] > X_SCAN || (plain[0] == X_PEEK && (i < 1 || i > LK_MAX))
-                       || (plain[0] == X_SCAN && i < 1) || (get32(plain + 1) & 3u && plain[0] != X_CALL)) {
+            } else if (plain[0] < X_PEEK || plain[0] > X_ARM || (plain[0] == X_PEEK && (i < 1 || i > LK_MAX))
+                       || (plain[0] == X_SCAN && i < 1)
+                       || (get32(plain + 1) & 3u && (plain[0] == X_PEEK || plain[0] == X_SCAN))) {
                 status = S_BAD;
             } else {
                 xs.op = plain[0];
@@ -843,8 +889,10 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
                     xs.n = i > LK_MAX ? LK_MAX : i;
                     xs.left = i - xs.n;
                 }
-                if (plain[0] == X_CALL)
+                if (plain[0] == X_CALL || plain[0] == X_ARM)
                     xs.n = 0;
+                if (plain[0] == X_ARM)
+                    xs.addr = 0;
                 xs.done = 0;
                 xs.value = 0;
                 xs.timeouts = 0;

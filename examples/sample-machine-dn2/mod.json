@@ -1,15 +1,16 @@
 {
  "id": "sample-machine",
- "version": "0.1",
- "title": "SAMPLE machine (MACHINE SEL)",
+ "version": "0.2",
+ "title": "SAMPLE machine (MACHINE SEL, its own SYN page)",
  "category": "Examples",
  "license": "GPL-2.0-or-later",
  "author": "naturarum",
- "description": "EXPERIMENT: emulator-tested only. SAMPLE, machine type 5, in MACHINE SEL after SWARMER and before MIDI. On the main processor it is WaveTone under another name: the sound's type byte holds 5 (saved, loaded and sent to the DSP by the stock code; the load's bound goes from 4 to 5), and every stock routine that asks what the machine is made of is answered for WaveTone, so its SYN pages, parameters and defaults are WaveTone's. The sound comes from the DSP: dn2-cfw's SAMPLE voice (SM1B and later) plays type 5; a stock DSP plays FM Tone for it. The sites and the host-type scheme follow upstream elekloader's machines-dn2 0.5, cut down to one machine. Lives beside vitel2's POOL (lfo-preset-shuffle), which hooks the first eight bytes of the same parameter-slot routine. For dn2-cfw's SM01.",
+ "description": "EXPERIMENT: emulator-tested only. SAMPLE, machine type 5, in MACHINE SEL after SWARMER and before MIDI. The sound's type byte holds 5 (saved, loaded and sent to the DSP by the stock code; the load's bound goes from 4 to 5). On the main processor it is hosted by WaveTone: every stock routine that asks what the machine is made of is answered for WaveTone, but for its SYN page, which from 0.2 is SAMPLE's own, after the Digitakt II's Oneshot page: TUNE, PLAY (reverse, reverse loop, forward loop, forward), SAMP (by name), STRT, LEN, LOOP, LEV, on seven parameter rows of their own through param-grow (0x156-0x15c, the sound's SYN slots 25, 26, 28-32: saved with the sound, lockable per step; no MIDI CC of their own). The sample names are read from sample-store's image. The sound comes from the DSP: dn2-cfw's SAMPLE engine (SM4A) plays type 5 from these knobs; a stock DSP plays FM Tone for it. The sites and the host-type scheme follow upstream elekloader's machines-dn2 0.5, cut down to one machine. Lives beside vitel2's POOL (lfo-preset-shuffle), which hooks the first eight bytes of the same parameter-slot routine. 0.1 was WaveTone under another name (dn2-cfw's SM01 to SM03). For dn2-cfw's SM04.",
  "device": "digitone-mk2",
  "os": "1.12",
  "sources": [
-  "smp.s"
+  "smp.s",
+  "page.c"
  ],
  "sites": [
   {
@@ -122,10 +123,33 @@
   "names": [
    "machine-type:5",
    "machine-list",
-   "sound-type-reader"
+   "sound-type-reader",
+   "param-row:0x156",
+   "param-row:0x157",
+   "param-row:0x158",
+   "param-row:0x159",
+   "param-row:0x15a",
+   "param-row:0x15b",
+   "param-row:0x15c"
   ]
  },
  "requires": [
-  "core"
+  "core",
+  "param-grow"
+ ],
+ "contribute": [
+  {
+   "to": "param_rows",
+   "order": 70,
+   "data": "00000000",
+   "relocs": [
+    [
+     0,
+     "abs32",
+     "sym:smp_rows",
+     0
+    ]
+   ]
+  }
  ]
 }
