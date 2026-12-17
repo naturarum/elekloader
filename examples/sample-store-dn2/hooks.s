@@ -7,6 +7,13 @@
 	.set fw_sysex_send, 0x401236d2
 	.set fw_card_read, 0x4012c87a
 	.set fw_card_write, 0x4012ca60
+| 0.6: the kernel's task and semaphore calls (dn2-cfw notes/SMP8 5; arguments on the stack, C convention)
+	.globl fw_task_create, fw_task_resume, fw_sem_init, fw_sem_take, fw_sem_give
+	.set fw_task_create, 0x400012c8     | (tcb, entry, prio, stack, size): prepares only
+	.set fw_task_resume, 0x40001314     | (tcb): ready from the next switch
+	.set fw_sem_init, 0x40001398        | (sem, count): {count, waiter}, one waiter
+	.set fw_sem_take, 0x400013a6        | (sem): counting, blocks, no timeout
+	.set fw_sem_give, 0x4000148c        | (sem): counting, safe from an interrupt
 	.globl smps_h_frame, smps_h_sysex, smps_h_card
 
 | The DSPI2 driver FUN_400cf922(tx_len, tx_buf, rx_len, rx_buf), which the frame interrupt calls for every frame to

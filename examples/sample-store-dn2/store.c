@@ -79,6 +79,22 @@
  *      sender 0x400cf2dc does; stock's waits for ready without end, so it is never called. LP (no body) asks how it
  *      stands, LP 2 stops it. Not while a transfer, a feed, a check or an X runs, and none of those while it runs;
  *    - WRITE takes pieces of up to 7,000 words (the OS delivers messages of 16 KB to the router: SM04's readings).
+ * 8. 0.6, for dn2-cfw's SM06 (notes/SMP8-400mb-streaming-design.md; the DSP must be SM6A): the pool goes to the DSP over
+ *    the page link, and the image is no longer held in RAM, so it may be as large as the link's span (400 MB):
+ *    - the +Drive holds 'DWS3' (version 3): the header at 0x7c0000 (magic, version, words, sum, flags), the image
+ *      from the next sector in the DSP's own byte order (the pool's bytes as they lie in its memory). BEGIN clears
+ *      the header; each WRITE (whole sectors, 6,144 words, but the last) goes straight to its sectors; END checks the
+ *      sum and writes the header. Only the directory stays in RAM (0x46800000, for sample-machine's names);
+ *    - the load (the frame interrupt's steps, our loader task's reads and sends): reset; LP on for the whole image
+ *      (the DSP writes back and invalidates its DM cache first); the task marks the header "loading", reads the
+ *      image in 64 KiB pieces and sends them over the Rapid GPIO with a bounded wait for ready (the first two words
+ *      as zeros, so the engine plays nothing meanwhile); the DMA's count read until it is 0; LP off (the cache again);
+ *      the first two words through the link; the DSP's verify, its sum compared with the header's; the task clears
+ *      the "loading" mark. At power-on, a header still marked "loading" (a load that did not end: the power went, or
+ *      the DSP stopped) is not loaded by itself: the page's Load starts it (the boot guard);
+ *    - the loader task is ours, priority 2 (as stock's BgWorker; the UI is 6, MIDI 7), created by the card-ready
+ *      hook in the init task, as stock creates its own; it sleeps on a semaphore the frame interrupt gives;
+ *    - LOAD (command 13): how the load stands; LOAD 1 starts one.
  */
 #include <stdint.h>
 
@@ -89,25 +105,30 @@ typedef uint32_t u32;
 extern unsigned char fw_sysex_send(const void *data, unsigned length, const void *abort, unsigned port);
 extern int32_t fw_card_read(u32 sector, u32 bytes, void *buf);
 extern int32_t fw_card_write(u32 sector, u32 bytes, const void *buf);
+extern void fw_task_create(void *tcb, void (*entry)(void), u32 prio, void *stack, u32 size);
+extern void fw_task_resume(void *tcb);
+extern void fw_sem_init(void *sem, u32 count);
+extern void fw_sem_take(void *sem);
+extern void fw_sem_give(void *sem);
 
-#define CAP_WORDS 0x800000u                 /* SMP2_POOL_BYTES / 2: 16 MB */
+#define CAP_WORDS 0x0C800000u               /* 0.6: the link's span, 0x84000000-0x9D000000: 400 MB */
 #define DIR_WORDS 1028u                     /* 2 x SMP2_DIR_WORDS */
 #define LK_MAGIC 0xD5A1u
 #define LK_REPLY 0xD5A4u                    /* 0.4: SM4A's answer (SMP_LK_REPLY4) */
 #define LK_MAX 12u                          /* pool words a frame */
 #define SECTOR0 0x7c0000u
-#define VERSION 2u                          /* the +Drive header's */
-#define PROTO 5u                            /* what HELLO answers: 2 knows PROBE, 3 knows X, 4 the 'DWS2' image and arm,
-                                               5 LP and long WRITEs, no call or arm */
+#define VERSION 3u                          /* the +Drive header's: 'DWS3' (0.6) */
+#define PROTO 6u                            /* what HELLO answers: 2 knows PROBE, 3 knows X, 4 the 'DWS2' image and arm,
+                                               5 LP and long WRITEs, no call or arm, 6 'DWS3' and the load over the link */
 
 enum { FD_IDLE, FD_WAITDSP, FD_RESET, FD_DATA, FD_VERIFY, FD_DONE, FD_FAILED };
 enum { S_OK, S_BAD, S_ORDER, S_SUM, S_CARD, S_BUSY };
-enum { C_HELLO = 1, C_BEGIN, C_WRITE, C_END, C_STATUS, C_CLEAR, C_PROBE, C_X, C_SINK, C_CFPEEK, C_CARD, C_LP };
+enum { C_HELLO = 1, C_BEGIN, C_WRITE, C_END, C_STATUS, C_CLEAR, C_PROBE, C_X, C_SINK, C_CFPEEK, C_CARD, C_LP, C_LOAD };
 
 #define img ((u16 *)0x46800000u)            /* 0.4: the image, in the region mod.json claims (16 MB) */
 static u32 img_words;                       /* the image held (0: none) */
 static u32 img_sum;
-static u32 rx_total, rx_have, rx_on;
+static u32 rx_total, rx_have, rx_on, rx_sum;
 static int32_t card_result;                 /* the last save's or load's: 0 ok, 1 none found, < 0 the driver's */
 
 /* every field volatile: the frame interrupt reads what the tasks write, in the order written (the review of
@@ -257,73 +278,228 @@ static void put_x(void)
     t[58] = (u16)~sum;
 }
 
-static void first_piece(void)
+/* --- 0.6: the load over the page link (the header, 8) --- */
+enum { LD_IDLE, LD_WAITDSP, LD_RESET, LD_LPON, LD_STREAM, LD_DRAIN, LD_LPOFF, LD_MAGIC, LD_VERIFY, LD_DONE, LD_FAILED,
+       LD_HELD, LD_FORGET };
+#define LP_ON 0x4E4F504Cu                   /* what the DSP adds for LP on, LP off (smp_voice.h) */
+#define LP_OFF 0x46504C00u
+static volatile struct {
+    u32 state;
+    u32 frames, sum;                        /* the DSP's counters once the frame in flight is taken */
+    u32 base;                               /* its sum before that frame (a peek's or the verify's value is the rest) */
+    u32 ticks, timeouts, tries;
+    u32 job;                                /* for the task: 1 load the image, 2 clear the "loading" mark */
+    u32 streamed;                           /* set by the task: 1 sent, 2 failed */
+    u32 bytes, sent;                        /* the image's bytes; sent so far */
+    u32 card_f, send_f, t0, total_f;        /* frames spent reading, sending; the load's start; its length */
+    u32 vsum;                               /* the DSP's verify sum */
+    u32 why;                                /* the step it failed in */
+    int32_t err;                            /* a +Drive error */
+} ld;
+static volatile u32 frame_count;            /* the engine's frames, about 1,500 a second: the loader's clock */
+static u32 ld_sem[2];                       /* the task's start signal {count, waiter} */
+
+static u32 ld_busy(void)
 {
-    u32 longs = img_words >> 1;
-    fd.phase = 0;
-    fd.pos = DIR_WORDS / 2;
-    if (fd.pos >= longs) {
-        fd.phase = 1;
-        fd.pos = 0;
-        longs = DIR_WORDS / 2;
-    }
-    fd.n = longs - fd.pos;
-    if (fd.n > LK_MAX)
-        fd.n = LK_MAX;
+    u32 st = ld.state;
+    return st != LD_IDLE && st != LD_DONE && st != LD_FAILED && st != LD_HELD;
 }
 
-/* the piece after the one answered. -> 0 when there is none */
-static u32 next_piece(void)
+static void ld_start(void)
 {
-    u32 end = fd.phase ? DIR_WORDS / 2 : img_words >> 1;
-    fd.pos += fd.n;
-    if (fd.pos >= end) {
-        if (fd.phase)
-            return 0;
-        fd.phase = 1;
-        fd.pos = 0;
-        end = DIR_WORDS / 2;
-    }
-    fd.n = end - fd.pos;
-    if (fd.n > LK_MAX)
-        fd.n = LK_MAX;
-    return 1;
-}
-
-static void fd_restart(void)
-{
-    fd.seq = next_seq();
-    fd.frames = 0;
-    fd.sum = 0;
-    fd.ticks = 0;
-    fd.state = FD_RESET;
-}
-
-static void fd_start(void)
-{
-    fd.state = FD_IDLE;
-    fd.timeouts = 0;
-    fd.tries = 0;
-    fd.ticks = 0;
-    fd.only_reset = 0;
-    if (pb.state == PB_FAIL)                /* 0.2: nothing more into a memory that failed its check */
+    ld.state = LD_IDLE;
+    if (pb.state == PB_FAIL)                /* nothing into a memory that failed its check */
         return;
     if (pb.state != PB_PASS)
         pb.state = PB_IDLE;
     xs.state = XS_IDLE;
-    if (img_words >= DIR_WORDS)
-        fd.state = FD_WAITDSP;
+    if (img_words < DIR_WORDS)
+        return;
+    ld.timeouts = 0;
+    ld.tries = 0;
+    ld.ticks = 0;
+    ld.streamed = 0;
+    ld.why = 0;
+    ld.err = 0;
+    ld.sent = 0;
+    ld.card_f = 0;
+    ld.send_f = 0;
+    ld.total_f = 0;
+    ld.vsum = 0;
+    ld.bytes = img_words * 2;
+    ld.state = LD_WAITDSP;
 }
 
-/* 0.2: the DSP forgets its pool now (CLEAR): the reset frame alone */
-static void fd_forget(void)
+/* the DSP forgets its pool now (CLEAR): the reset frame alone */
+static void ld_forget(void)
 {
-    fd.state = FD_IDLE;
-    fd.timeouts = 0;
-    fd.tries = 0;
-    fd.ticks = 0;
-    fd.only_reset = 1;
-    fd.state = FD_WAITDSP;
+    ld.timeouts = 0;
+    ld.ticks = 0;
+    ld.state = LD_FORGET;
+}
+
+/* a command frame: word 4 the command, words 2 and 28 the index, words 6 and 7 the count */
+static void put_cmd(u32 cmd, u32 idx, u32 n)
+{
+    volatile u16 *t = TAIL;
+    u32 sum = LK_MAGIC + fd.seq + (idx & 0xffffu) + cmd + (n & 0xffffu) + (n >> 16) + (idx >> 16);
+    u32 i;
+    t[0] = LK_MAGIC;
+    t[2] = (u16)fd.seq;
+    t[4] = (u16)idx;
+    t[6] = 0;
+    t[8] = (u16)cmd;
+    t[10] = 0;
+    t[12] = (u16)n;
+    t[14] = (u16)(n >> 16);
+    for (i = 8; i < 28; i++)
+        t[2 * i] = 0;
+    t[56] = (u16)(idx >> 16);
+    t[58] = (u16)~sum;
+}
+
+/* a peek of one word at a DSP address: its value is added to the DSP's sum */
+static void put_peek(u32 addr)
+{
+    volatile u16 *t = TAIL;
+    u32 sum = LK_MAGIC + fd.seq + (addr & 0xffffu) + 0x8001u + (addr >> 16);
+    u32 i;
+    t[0] = LK_MAGIC;
+    t[2] = (u16)fd.seq;
+    t[4] = (u16)addr;
+    t[6] = 0x8001u;
+    for (i = 4; i < 28; i++)
+        t[2 * i] = 0;
+    t[56] = (u16)(addr >> 16);
+    t[58] = (u16)~sum;
+}
+
+/* the frame of the step the load is at (a new one when fresh is set: next sequence, expected counters) */
+static void ld_put(u32 fresh, u32 rframes, u32 rsum)
+{
+    u32 st = ld.state, w0, w1;
+    if (fresh) {
+        fd.seq = next_seq();
+        ld.ticks = 0;
+        ld.base = rsum;
+        ld.frames = rframes + 1;
+        ld.sum = rsum;
+    }
+    if (st == LD_RESET || st == LD_FORGET) {
+        if (fresh) {
+            ld.frames = 0;
+            ld.sum = 0;
+        }
+        put_tail(0, 0, 1);
+    } else if (st == LD_LPON) {
+        if (fresh)
+            ld.sum = rsum + LP_ON;
+        put_cmd(4, 0, ld.bytes >> 2);
+    } else if (st == LD_DRAIN) {
+        put_peek(0x30FFF034u);              /* DMA30_XCNT_CUR: its value is the rest of the sum */
+    } else if (st == LD_LPOFF) {
+        if (fresh)
+            ld.sum = rsum + LP_OFF;
+        put_cmd(5, 0, 0);
+    } else if (st == LD_MAGIC) {
+        if (fresh) {
+            w0 = img[0] | ((u32)img[1] << 16);
+            w1 = img[2] | ((u32)img[3] << 16);
+            ld.sum = rsum + w0 + w1;
+        }
+        put_tail(0, 2, 0);                  /* the directory's first two words, from the copy in RAM */
+    } else if (st == LD_VERIFY) {
+        put_cmd(6, 0, ld.bytes >> 2);
+    }
+}
+
+static void ld_fail(u32 why)
+{
+    ld.why = why;
+    ld.total_f = frame_count - ld.t0;
+    ld.state = LD_FAILED;                   /* the "loading" mark stays: the next power-on does not load by itself */
+}
+
+/* one frame of the load, in the frame interrupt */
+static void ld_frame(u32 have, u32 rseq, u32 rframes, u32 rsum)
+{
+    u32 st = ld.state, took;
+    if (st == LD_WAITDSP) {
+        if (!have)
+            return;
+        fd.seq = rseq;
+        ld.t0 = frame_count;
+        ld.state = st = LD_RESET;
+        ld_put(1, rframes, rsum);
+        return;
+    }
+    if (st == LD_STREAM) {
+        if (ld.streamed == 1) {
+            ld.state = LD_DRAIN;
+            ld_put(1, rframes, rsum);
+        } else if (ld.streamed == 2) {
+            ld_fail(LD_STREAM);
+        }
+        return;
+    }
+    took = have && rseq == fd.seq && rframes == ld.frames;
+    if (took && (st == LD_RESET || st == LD_FORGET)) {
+        took = rsum == 0;
+    } else if (took && (st == LD_LPON || st == LD_LPOFF || st == LD_MAGIC)) {
+        if (rsum != ld.sum) {
+            ld_fail(st);
+            return;
+        }
+    }
+    if (took) {
+        ld.timeouts = 0;
+        if (st == LD_FORGET) {
+            ld.state = LD_IDLE;
+            return;
+        }
+        if (st == LD_RESET) {
+            ld.state = LD_LPON;
+        } else if (st == LD_LPON) {
+            ld.streamed = 0;
+            ld.job = 1;
+            ld.state = LD_STREAM;
+            fw_sem_give(ld_sem);            /* the task reads and sends; this waits for it */
+            return;
+        } else if (st == LD_DRAIN) {
+            if (rsum - ld.base != 0) {      /* words still to come: read the count again */
+                if (++ld.tries > 1500) {
+                    ld_fail(st);
+                    return;
+                }
+                ld_put(1, rframes, rsum);
+                return;
+            }
+            ld.state = LD_LPOFF;
+        } else if (st == LD_LPOFF) {
+            ld.state = LD_MAGIC;
+        } else if (st == LD_MAGIC) {
+            ld.state = LD_VERIFY;
+        } else if (st == LD_VERIFY) {
+            ld.vsum = rsum - ld.base;
+            if (ld.vsum != img_sum) {
+                ld_fail(st);
+                return;
+            }
+            ld.total_f = frame_count - ld.t0;
+            ld.job = 2;
+            ld.state = LD_DONE;
+            fw_sem_give(ld_sem);            /* the task clears the "loading" mark */
+            return;
+        }
+        ld_put(1, rframes, rsum);
+        return;
+    }
+    ld_put(0, rframes, rsum);               /* the same frame again until it is answered */
+    if (++ld.ticks > (st == LD_VERIFY ? (ld.bytes >> 12) + 3000u : 48u)) {
+        ld.ticks = 0;
+        if (++ld.timeouts >= 16 || st == LD_VERIFY)
+            ld_fail(st);
+    }
 }
 
 /* 0.3: one frame of X, in the frame interrupt (the feed and the memory check are idle while it runs) */
@@ -435,13 +611,8 @@ static void pb_frame(u32 have, u32 rseq, u32 rframes, u32 rsum)
                     pb.state = PB_PASS;
                     /* 0.4 (the review of 2026-12-16): one of the check's areas, 0x84080000, lies inside the 16 MB
                        pool, so a check that ran after a feed has written over sample data: feed the image again */
-                    if (img_words >= DIR_WORDS) {
-                        fd.timeouts = 0;
-                        fd.tries = 0;
-                        fd.ticks = 0;
-                        fd.only_reset = 0;
-                        fd.state = FD_WAITDSP;
-                    }
+                    if (img_words >= DIR_WORDS)
+                        ld_start();         /* 0.6: over the page link */
                     return;
                 }
                 pb.area = 0;
@@ -524,17 +695,17 @@ static void ls_frame(void)
 
 void smps_frame(u32 tx_len, u32 tx_buf)
 {
-    u32 st = fd.state;
-    u32 have, rseq, rframes, rsum, i, s;
-    const u16 *p;
+    u32 have, rseq, rframes, rsum;
     u32 probing = pb.state >= PB_WAITDSP && pb.state <= PB_READ;
     u32 xing = xs.state == XS_WAITDSP || xs.state == XS_RUN;
+    u32 loading = ld_busy();
     if (tx_len == 0xa80 && tx_buf == 0x80005e60u) {
+        frame_count++;
         knobs();
         if (ls.state == LS_SEND)
             ls_frame();
     }
-    if ((st == FD_IDLE || st >= FD_DONE) && !probing && !xing)
+    if (!loading && !probing && !xing)
         return;
     if (tx_len != 0xa80 || tx_buf != 0x80005e60u)   /* the engine's frame only: the driver's other caller, the
                                                        test mode's handler, sends 0xa80 bytes of its own buffer */
@@ -545,69 +716,24 @@ void smps_frame(u32 tx_len, u32 tx_buf)
     rseq = REPLY[1];
     rframes = REPLY[2] | ((u32)REPLY[3] << 16);
     rsum = REPLY[4] | ((u32)REPLY[5] << 16);
-    if (st == FD_IDLE || st >= FD_DONE) {
-        if (probing)
-            pb_frame(have, rseq, rframes, rsum);
-        else
-            xs_frame(have, rseq, rframes, rsum);
-        return;
-    }
-    if (st == FD_WAITDSP) {
-        if (!have)
-            return;
-        fd_restart();
-        st = FD_RESET;
-    }
-    if (st == FD_RESET) {
-        if (have && rseq == fd.seq && rframes == 0 && rsum == 0) {
-            if (fd.only_reset) {
-                fd.state = FD_IDLE;
-                return;
-            }
-            first_piece();
-            fd.seq = next_seq();
-            fd.ticks = 0;
-            fd.state = st = FD_DATA;
-        } else {
-            put_tail(0, 0, 1);
-        }
-    } else if (st == FD_DATA && have && rseq == fd.seq) {
-        p = img + 2 * fd.pos;
-        s = fd.pos;
-        for (i = 0; i < fd.n; i++)
-            s += p[2 * i] | ((u32)p[2 * i + 1] << 16);
-        fd.sum += s;
-        fd.frames++;
-        fd.ticks = 0;
-        if (next_piece()) {
-            fd.seq = next_seq();
-        } else {
-            fd.state = st = FD_VERIFY;
-        }
-    }
-    if (st == FD_DATA)
-        put_tail(fd.pos, fd.n, 0);
-    if (st == FD_VERIFY) {
-        if (have && rframes == fd.frames && rsum == fd.sum) {
-            fd.state = FD_DONE;
-            return;
-        }
-    }
-    if (++fd.ticks > 48) {
-        fd.ticks = 0;
-        if (st == FD_VERIFY) {
-            if (++fd.tries >= 3)
-                fd.state = FD_FAILED;
-            else
-                fd_restart();
-        } else if (++fd.timeouts >= 16) {
-            fd.state = FD_FAILED;
-        }
-    }
+    if (loading)
+        ld_frame(have, rseq, rframes, rsum);
+    else if (probing)
+        pb_frame(have, rseq, rframes, rsum);
+    else
+        xs_frame(have, rseq, rframes, rsum);
 }
 
 /* --- the +Drive --- */
-static u8 hdr[512];
+static u8 hdr[512];                         /* the MIDI task's (END, CLEAR) */
+static u8 hdr2[512];                        /* the loader task's */
+#define LD_BUF ((u8 *)0x46810000u)          /* 0.6: 64 KiB in our region, 16-byte aligned: read without a copy */
+#define WBUF ((u8 *)0x46820000u)            /* a WRITE's sectors in the pool's byte order (12 KiB) */
+#define LD_STACK ((void *)0x46830000u)      /* the loader task's stack (8 KiB) and control block (0x54 bytes) */
+#define LD_TCB ((void *)0x46832000u)
+#define LD_STACK_BYTES 0x2000u
+#define LD_PIECE 0x10000u                   /* a +Drive read */
+#define LD_WAIT_FRAMES 1500u                /* a second without ready: the send has failed */
 
 static void put32(u8 *p, u32 v)
 {
@@ -622,75 +748,163 @@ static u32 get32(const u8 *p)
     return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
 }
 
-static u32 sum_words(u32 n)
+/* the +Drive header: 'DWS3', version, words, sum, flags (bit 0: loading) */
+static int32_t hdr_write(u8 *h, u32 flags)
 {
-    u32 s = 0, i;
-    for (i = 0; i < n; i++)
-        s += img[i];
-    return s;
-}
-
-static int32_t card_save(void)
-{
-    u32 bytes = (img_words * 2 + 511) & ~511u;
-    u32 off, n, i;
-    int32_t r;
+    u32 i;
     for (i = 0; i < 512; i++)
-        hdr[i] = 0;
-    r = fw_card_write(SECTOR0, 512, hdr);
-    for (off = 0; r == 0 && off < bytes; off += n) {
-        n = bytes - off;
-        if (n > 0x8000)
-            n = 0x8000;
-        r = fw_card_write(SECTOR0 + 1 + (off >> 9), n, (const u8 *)img + off);
+        h[i] = 0;
+    if (img_words) {
+        h[0] = 'D';
+        h[1] = 'W';
+        h[2] = 'S';
+        h[3] = '3';
+        put32(h + 4, VERSION);
+        put32(h + 8, img_words);
+        put32(h + 12, img_sum);
+        put32(h + 16, flags);
     }
-    if (r != 0)
-        return r;
-    hdr[0] = 'D';
-    hdr[1] = 'W';
-    hdr[2] = 'S';
-    hdr[3] = '2';
-    put32(hdr + 4, VERSION);
-    put32(hdr + 8, img_words);
-    put32(hdr + 12, img_sum);
-    return fw_card_write(SECTOR0, 512, hdr);
+    return fw_card_write(SECTOR0, 512, h);
 }
 
-static int32_t card_load(void)
+/* the directory from the +Drive into RAM, for the names (the image is in the pool's byte order) */
+static int32_t dir_load(void)
 {
-    u32 words, bytes, off, n;
-    int32_t r = fw_card_read(SECTOR0, 512, hdr);
-    img_words = 0;
+    u32 i;
+    int32_t r = fw_card_read(SECTOR0 + 1, (DIR_WORDS * 2 + 511) & ~511u, LD_BUF);
     if (r != 0)
         return r;
-    if (hdr[0] != 'D' || hdr[1] != 'W' || hdr[2] != 'S' || hdr[3] != '2' || get32(hdr + 4) != VERSION)
-        return 1;
-    words = get32(hdr + 8);
-    if (words < DIR_WORDS || words > CAP_WORDS || (words & 1))
-        return 1;
-    bytes = (words * 2 + 511) & ~511u;
+    for (i = 0; i < DIR_WORDS; i++)
+        img[i] = (u16)(LD_BUF[2 * i] | (LD_BUF[2 * i + 1] << 8));
+    return 0;
+}
+
+static void ld_yield(void)
+{
+    __asm__ __volatile__("trap #0");
+}
+
+/* the loader task's work: the image from the +Drive over the page link, 64 KiB a read */
+static void ld_stream(void)
+{
+    u32 bytes = ld.bytes, off, n, i, k, t, t0;
+    const u8 *b;
+    int32_t r = hdr_write(hdr2, 1);         /* "loading": a load that does not end is not repeated at power-on */
+    if (r != 0) {
+        ld.err = r;
+        ld.streamed = 2;
+        return;
+    }
     for (off = 0; off < bytes; off += n) {
         n = bytes - off;
-        if (n > 0x8000)
-            n = 0x8000;
-        r = fw_card_read(SECTOR0 + 1 + (off >> 9), n, (u8 *)img + off);
-        if (r != 0)
-            return r;
+        if (n > LD_PIECE)
+            n = LD_PIECE;
+        t = frame_count;
+        r = fw_card_read(SECTOR0 + 1 + (off >> 9), (n + 511) & ~511u, LD_BUF);
+        ld.card_f += frame_count - t;
+        if (r != 0) {
+            ld.err = r;
+            ld.streamed = 2;
+            return;
+        }
+        if (off == 0)                       /* the magic and the count as zeros: the engine plays nothing yet */
+            for (i = 0; i < 8; i++)
+                LD_BUF[i] = 0;
+        t = frame_count;
+        for (i = 0; i < n; i += 4) {
+            if (!(RGPIO_DATA & 1u)) {
+                t0 = frame_count;
+                k = 0;
+                while (!(RGPIO_DATA & 1u)) {
+                    if (++k < 2000u)
+                        continue;
+                    k = 0;
+                    ld_yield();
+                    if (frame_count - t0 > LD_WAIT_FRAMES || ld.state != LD_STREAM) {
+                        ld.streamed = 2;
+                        return;
+                    }
+                }
+            }
+            b = LD_BUF + i;                 /* four bytes, the low one first, each latched on the clock's fall */
+            RGPIO_DATA = (u16)((b[0] << 8) | 0x80u);
+            RGPIO_DATA = (u16)(b[0] << 8);
+            RGPIO_DATA = (u16)((b[1] << 8) | 0x80u);
+            RGPIO_DATA = (u16)(b[1] << 8);
+            RGPIO_DATA = (u16)((b[2] << 8) | 0x80u);
+            RGPIO_DATA = (u16)(b[2] << 8);
+            RGPIO_DATA = (u16)((b[3] << 8) | 0x80u);
+            RGPIO_DATA = (u16)(b[3] << 8);
+        }
+        ld.send_f += frame_count - t;
+        ld.sent = off + n;
+        if (ld.state != LD_STREAM) {
+            ld.streamed = 2;
+            return;
+        }
     }
-    if (sum_words(words) != get32(hdr + 12))
-        return 1;
-    img_sum = get32(hdr + 12);
-    img_words = words;
-    return 0;
+    ld.streamed = 1;
+}
+
+static void ld_task(void)
+{
+    int32_t r;
+    for (;;) {
+        fw_sem_take(ld_sem);
+        if (ld.job == 1) {
+            ld_stream();
+        } else if (ld.job == 2) {
+            r = hdr_write(hdr2, 0);
+            if (r != 0)
+                ld.err = r;
+        }
+        ld.job = 0;
+    }
 }
 
 void smps_card_ready(int32_t status)
 {
-    card_result = status ? status : card_load();
-    if (card_result == 0)
-        fd_start();
-    else
-        img[0] = img[1] = 0;                /* 0.4: the region holds noise at power-on: no directory for the names */
+    static u32 made;
+    u32 words, i;
+    int32_t r;
+    if (!made) {                            /* our loader task, once, where stock creates its own */
+        made = 1;
+        for (i = 0; i < 0x60; i += 4)
+            *(u32 *)((u8 *)LD_TCB + i) = 0;
+        fw_sem_init(ld_sem, 0);
+        fw_task_create(LD_TCB, ld_task, 2, LD_STACK, LD_STACK_BYTES);
+        fw_task_resume(LD_TCB);
+    }
+    img_words = 0;
+    img[0] = img[1] = 0;                    /* the region holds noise at power-on: no directory for the names */
+    if (status != 0) {
+        card_result = status;
+        return;
+    }
+    r = fw_card_read(SECTOR0, 512, hdr);
+    if (r != 0) {
+        card_result = r;
+        return;
+    }
+    words = get32(hdr + 8);
+    if (hdr[0] != 'D' || hdr[1] != 'W' || hdr[2] != 'S' || hdr[3] != '3' || get32(hdr + 4) != VERSION
+        || words < DIR_WORDS || words > CAP_WORDS || (words & 1)) {
+        card_result = 1;
+        return;
+    }
+    r = dir_load();
+    if (r != 0) {
+        card_result = r;
+        return;
+    }
+    img_words = words;
+    img_sum = get32(hdr + 12);
+    card_result = 0;
+    if (get32(hdr + 16) & 1u) {             /* the last load did not end: wait for the page's Load */
+        ld.state = LD_HELD;
+        return;
+    }
+    ld_start();
 }
 
 /* --- USB --- */
@@ -761,17 +975,44 @@ static void reply_x(u32 status)
     reply(C_X, status, b, 24);
 }
 
+/* 0.6: the load's state as the page's feed codes: 0 idle, 1 waiting for the DSP, 2 starting, 3 loading, 4 checking,
+   5 loaded, 6 failed, 7 held (the last load did not end) */
+static u32 ld_code(void)
+{
+    static const u8 code[] = { 0, 1, 2, 2, 3, 3, 3, 3, 4, 5, 6, 7, 2 };
+    return code[ld.state];
+}
+
+/* 0.6: LOAD's answer: the state and the step it failed in, then the image's bytes, those sent, the frames spent
+   reading the +Drive, sending, and the whole load (about 1,500 a second), the DSP's verify sum, a +Drive error */
+static void reply_load(u32 status)
+{
+    u8 b[32];
+    b[0] = (u8)ld.state;
+    b[1] = (u8)ld.why;
+    b[2] = (u8)ld_code();
+    b[3] = (u8)PROTO;
+    put32(b + 4, ld.bytes);
+    put32(b + 8, ld.sent);
+    put32(b + 12, ld.card_f);
+    put32(b + 16, ld.send_f);
+    put32(b + 20, ld.state == LD_DONE || ld.state == LD_FAILED ? ld.total_f : frame_count - ld.t0);
+    put32(b + 24, ld.vsum);
+    put32(b + 28, (u32)ld.err);
+    reply(C_LOAD, status, b, 32);
+}
+
 static void reply_state(u32 cmd, u32 status)
 {
     u8 b[24];
     b[0] = PROTO;
     b[1] = (u8)rx_on;
-    b[2] = (u8)fd.state;
+    b[2] = (u8)ld_code();
     b[3] = (u8)card_result;
     put32(b + 4, CAP_WORDS);
     put32(b + 8, img_words);
     put32(b + 12, rx_have);
-    put32(b + 16, fd.frames);
+    put32(b + 16, ld.sent);                 /* 0.6: the bytes the load has sent */
     put32(b + 20, img_sum);
     reply(cmd, status, b, 24);
 }
@@ -813,14 +1054,16 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
         words = n >= 4 ? get32(plain) : 0;
         if (words < DIR_WORDS || words > CAP_WORDS || (words & 1)) {
             status = S_BAD;
-        } else if (ls.state == LS_SEND) {
-            status = S_BUSY;                /* 0.5 */
+        } else if (ls.state == LS_SEND || ld_busy()) {
+            status = S_BUSY;                /* 0.5, 0.6 */
         } else {
-            fd.state = FD_IDLE;
+            ld.state = LD_IDLE;
             img_words = 0;
             img[0] = img[1] = 0;
+            card_result = hdr_write(hdr, 0);    /* 0.6: no header while the image is rewritten */
             rx_total = words;
             rx_have = 0;
+            rx_sum = 0;
             rx_on = 1;
         }
         reply_state(cmd, status);
@@ -833,29 +1076,48 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
             ;                               /* the piece just taken, sent again */
         } else if (off != rx_have || off + words > rx_total) {
             status = S_ORDER;
+        } else if ((off & 255u) || ((words & 255u) && off + words != rx_total)) {
+            status = S_BAD;                 /* 0.6: whole sectors (256 words), but the last piece */
         } else {
-            for (i = 0; i < words; i++)
-                img[off + i] = (u16)((plain[4 + 2 * i] << 8) | plain[5 + 2 * i]);
-            rx_have = off + words;
+            /* 0.6: straight to the +Drive, in the pool's byte order; the directory's words kept in RAM as well */
+            for (i = 0; i < words; i++) {
+                j = (u32)((plain[4 + 2 * i] << 8) | plain[5 + 2 * i]);
+                WBUF[2 * i] = (u8)j;
+                WBUF[2 * i + 1] = (u8)(j >> 8);
+                rx_sum += j;
+                if (off + i < DIR_WORDS)
+                    img[off + i] = (u16)j;
+            }
+            for (i = 2 * words; i & 511u; i++)
+                WBUF[i] = 0;
+            card_result = fw_card_write(SECTOR0 + 1 + (off >> 8), i, WBUF);
+            if (card_result != 0) {
+                status = S_CARD;            /* the piece is not taken: the page sends it again */
+                for (i = 0; i < words; i++)
+                    rx_sum -= (u32)((plain[4 + 2 * i] << 8) | plain[5 + 2 * i]);
+            } else {
+                rx_have = off + words;
+            }
         }
         reply_state(cmd, status);
     } else if (cmd == C_END) {
         if (!rx_on || n < 4 || rx_have != rx_total) {
             status = S_ORDER;
-        } else if (sum_words(rx_total) != get32(plain)) {
+        } else if (rx_sum != get32(plain)) {
             status = S_SUM;
         } else {
             rx_on = 0;
             img_sum = get32(plain);
             img_words = rx_total;
-            card_result = card_save();
+            card_result = hdr_write(hdr, 0);
             if (card_result != 0)
                 status = S_CARD;
-            fd_start();                     /* the DSP gets it even if the +Drive refused it */
+            else
+                ld_start();                 /* 0.6: from the +Drive over the page link */
         }
         reply_state(cmd, status);
     } else if (cmd == C_CLEAR) {
-        fd.state = FD_IDLE;
+        ld.state = LD_IDLE;
         rx_on = 0;
         img_words = 0;
         img_sum = 0;
@@ -865,12 +1127,11 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
         card_result = fw_card_write(SECTOR0, 512, hdr);
         if (card_result != 0)
             status = S_CARD;
-        fd_forget();
+        ld_forget();
         reply_state(cmd, status);
     } else if (cmd == C_PROBE) {
         if (n >= 1 && plain[0] == 1) {
-            st = fd.state;
-            if (rx_on || (st != FD_IDLE && st < FD_DONE) || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
+            if (rx_on || ld_busy() || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
                 || xs.state == XS_WAITDSP || xs.state == XS_RUN || ls.state == LS_SEND) {
                 status = S_BUSY;
             } else {
@@ -935,9 +1196,8 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
            0.5: LP on: the pool word index the port's DMA writes to, 0, the words (1..0x40000); LP off. Call and arm
            (0.3, 0.4) are refused */
         if (n >= 13) {
-            st = fd.state;
             i = get32(plain + 5);
-            if (rx_on || (st != FD_IDLE && st < FD_DONE) || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
+            if (rx_on || ld_busy() || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
                 || xs.state == XS_WAITDSP || xs.state == XS_RUN || ls.state == LS_SEND) {
                 status = S_BUSY;
             } else if (plain[0] < X_PEEK || plain[0] > X_LPOFF || plain[0] == X_CALL || plain[0] == X_ARM
@@ -965,12 +1225,23 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
             }
         }
         reply_x(status);
+    } else if (cmd == C_LOAD) {
+        /* 0.6. body: 1: load the image into the DSP now (after a held power-on, or again); none: how it stands */
+        if (n >= 1 && plain[0] == 1) {
+            if (rx_on || ld_busy() || ls.state == LS_SEND || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
+                || xs.state == XS_WAITDSP || xs.state == XS_RUN)
+                status = S_BUSY;
+            else if (img_words < DIR_WORDS)
+                status = S_ORDER;
+            else
+                ld_start();
+        }
+        reply_load(status);
     } else if (cmd == C_LP) {
         /* 0.5. body: 1, words (1..0x40000), seed: start; 2: stop; none: how it stands */
         if (n >= 9 && plain[0] == 1) {
-            st = fd.state;
             words = get32(plain + 1);
-            if (rx_on || (st != FD_IDLE && st < FD_DONE) || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
+            if (rx_on || ld_busy() || (pb.state >= PB_WAITDSP && pb.state <= PB_READ)
                 || xs.state == XS_WAITDSP || xs.state == XS_RUN || ls.state == LS_SEND) {
                 status = S_BUSY;
             } else if (words < 1 || words > 0x40000u) {
