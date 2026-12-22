@@ -16,6 +16,7 @@
 	.text
 	.globl smp_list, smp_list_end, smp_group, smp_name, smp_label, smp_hint, smp_permit
 	.globl smp_desc, smp_pagecount, smp_page, smp_param, smp_reader, smp_real_reader, smp_owner
+	.globl smp_body, smp_tick, smp_enc_thunk
 
 	.set SAMPLE, 5
 	.set HOST, 1                    | WaveTone
@@ -99,7 +100,7 @@ smp_desc:
 	move.l 4(%sp),%d0
 	jmp 0x400c25f8
 
-| its number of SYN pages (0x400c2636(type): the same six bytes): 0.2: one
+| its number of SYN pages (0x400c2636(type): the same six bytes): 0.4: one
 smp_pagecount:
 	moveq #SAMPLE,%d1
 	cmp.l 4(%sp),%d1
@@ -111,13 +112,17 @@ smp_pagecount:
 	jmp 0x400c263c
 
 | one of its SYN pages (0x400c2652(type, page), hooked at 0x400c2656 after its push of d2: move.l 8(sp),d1;
-| move.l 12(sp),d0): 0.2: SAMPLE's page, whatever the page asked for; the routine's own way out (d2 back, rts)
+| move.l 12(sp),d0): 0.4: SAMPLE's page, and for any other index the record stock answers out of range
+| (0x42433bd4, as upstream's machines-dn2 does); the routine's own way out (d2 back, rts)
 smp_page:
 	moveq #SAMPLE,%d1
 	cmp.l 8(%sp),%d1
 	bne.s 1f
 	move.l #smp_pagedesc,%d0
-	move.l (%sp)+,%d2
+	tst.l 12(%sp)
+	beq.s 2f
+	move.l #0x42433bd4,%d0
+2:	move.l (%sp)+,%d2
 	rts
 1:	move.l 8(%sp),%d1
 	move.l 12(%sp),%d0
@@ -181,3 +186,35 @@ smp_owner:
 	moveq #HOST,%d3
 1:	move.l %d2,-(%sp)
 	jmp 0x40036c2a
+
+| 0.4: the SYN view's draw, MultiSourcePageView::vslot04 0x40018118(view, bmp), hooked at 0x4001817c (clr.b d1;
+| move.b d1,0x1c0(a2), six bytes no branch lands in): d0 the shown sound's machine type, a2 the view, d2 the frame's
+| Bitmap; sp at the routine's frame base. For SAMPLE our own body, then the routine's exit 0x400182c6; for anything
+| else stock's switch from 0x40018182, d0 as it was
+smp_body:
+	clr.b %d1
+	move.b %d1,0x1c0(%a2)
+	moveq #SAMPLE,%d1
+	cmp.l %d0,%d1
+	beq.s 1f
+	clr.b smp_showing
+	jmp 0x40018182
+1:	move.l %d2,-(%sp)
+	move.l %a2,-(%sp)
+	jsr smp_draw
+	addq.l #8,%sp
+	jmp 0x400182c6
+
+| the SYN view's tick (its vtable's slot 11, 0x401d4ddc -> 0x40016130): ours first (page.c: a redraw while the
+| library loads and SAMPLE's page shows), then stock's with the stack as it came
+smp_tick:
+	move.l 4(%sp),-(%sp)
+	jsr smp_pre_tick
+	addq.l #4,%sp
+	jmp 0x40016130
+
+| 0.5: knob turns reach the SYN view through its second base (the one at view + 4), whose vtable entry 0x401d4eb0 is a
+| thunk (0x4001730e: subq.l #4,4(sp); bra 0x4001704e). The same for ours (page.c)
+smp_enc_thunk:
+	subq.l #4,4(%sp)
+	jmp smp_enc
