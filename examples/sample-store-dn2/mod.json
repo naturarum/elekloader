@@ -1,11 +1,11 @@
 {
  "id": "sample-store",
- "version": "0.9",
- "title": "SAMPLE machine: the sample library, from USB to the +Drive to the DSP",
+ "version": "1.0",
+ "title": "SAMPLER machine: the sample library, from USB to the +Drive to the DSP",
  "category": "Examples",
  "license": "GPL-2.0-or-later",
  "author": "naturarum",
- "description": "EXPERIMENT: test builds only. The SAMPLE machine's sample library (dn2-cfw notes/SMP10-sampler-library-design.md): 64 slots on the +Drive from sector 0x7c0000 ('DWS4': two copies of a catalog written in turn, a mark sector, then the samples' data, which mirror the DSP's pool of 400 MB). One sample at a time is put, removed, renamed, swapped or moved over USB SysEx messages of our own (F0 7D 'D' 'W' 'S', version 8); nothing else is sent again. The samples are loaded into the DSP over the Rapid GPIO page link by a loader task of its own (priority 2): at power-on all of them, each one's sum checked by the DSP, a change only the sample changed, without resetting the DSP. A load that does not end is not repeated at the next power-on (the mark); a move cut off resumes. SAMPLE's knobs reach the DSP unsmoothed and with stock's modulation. Test builds also answer CFPEEK, CARD, PROF and X's peek. 0.9: the voices' positions from the DSP's reply (SM9A), for the page's playhead. Needs core and dn2-cfw's SM8A or later as the DSP (it plays from the whole pool); for dn2-cfw's SM08 to SM10, test builds for the owner's unit only. Versions 0.1 to 0.7 sent one image whole (dn2-cfw's SM01 to SM07).",
+ "description": "The SAMPLER machine's sample library (dn2-cfw notes/SMP10-sampler-library-design.md): 64 slots on the +Drive from sector 0x7c0000 ('DWS4': two copies of a catalog written in turn, a mark sector, then the samples' data, which mirror the DSP's pool of 400 MB). One sample at a time is put, removed, renamed, swapped or moved over USB SysEx messages of our own (F0 7D 'D' 'W' 'S', version 8); nothing else is sent again. The samples are loaded into the DSP over the Rapid GPIO page link by a loader task of its own (priority 2): at power-on all of them, each one's sum checked by the DSP, a change only the sample changed, without resetting the DSP. A load that does not end is not repeated at the next power-on (the mark); a move cut off resumes. SAMPLER's knobs reach the DSP unsmoothed and with stock's modulation. Test builds (compiled with SMP_TEST) also answer CFPEEK, CARD, PROF and X's peek. 0.9: the voices' positions from the DSP's reply (SM9A), for the page's playhead. 1.0: an answer goes out whole, never into a SysEx message of the OS's own. Needs core and dn2-cfw's SM8A or later as the DSP (it plays from the whole pool). Versions 0.1 to 0.7 sent one image whole (dn2-cfw's SM01 to SM07).",
  "device": "digitone-mk2",
  "os": "1.12",
  "sources": [
@@ -46,6 +46,7 @@
    "frame-voice-rows:type5",
    "rgpio:0x8c000000-0x8c000010",
    "os-task:prio2-loader",
+   "os-read:usb-out-state-0x4058f210,0x4058f224,0x4058f228",
    "os-read:current-task-0x4664bcdc,ready-lists-0x4664bc9c,card-lock-0x4667bd00",
    "os-read:knob-smoothing-0x8000de60,knob-modulation-0x800068e4"
   ],

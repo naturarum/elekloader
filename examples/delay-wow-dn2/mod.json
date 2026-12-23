@@ -1,11 +1,11 @@
 {
  "id": "delay-wow",
- "version": "0.1",
+ "version": "0.2",
  "title": "WOW on Elektron's delay (knob G), from the main processor",
  "category": "Effects",
  "license": "GPL-2.0-or-later",
  "author": "naturarum",
- "description": "EXPERIMENT. A WOW knob on the delay page's G (Elektron's delay): a slow, wandering pitch bend of the echoes as a worn tape's, made by moving the delay's TIME a little every frame from the main processor; Elektron's delay glides to each new time, so the echo bends in pitch. No DSP code: the delay is Elektron's, bit for bit at WOW 0 (and 1, the value every existing kit holds). Up to 2 % pitch at 127 (32 = 0.12 %, 64 = 0.5 %), the same at any tempo. Saved with the kit in the stock slot of the hidden 'Delay FX Routing' row, which nothing reads. Not for builds with dn2-cfw's tape echo (echo-names uses the same row for AGE). For dn2-cfw (notes/WOW01).",
+ "description": "EXPERIMENT. A WOW knob on the delay page's G (Elektron's delay): a slow, wandering pitch bend of the echoes as a worn tape's, made by moving the delay's TIME a little every frame from the main processor; Elektron's delay glides to each new time, so the echo bends in pitch. No DSP code: the delay is Elektron's, bit for bit at WOW 0 (and 1, the value every existing kit holds). Up to 2 % pitch at 127 (32 = 0.12 %, 64 = 0.5 %), the same at any tempo. 0.2: two halves: up to 64 two fixed slow waves (0.1 bit for bit), from 64 to 127 they give way to a slewed random source, all random at 127. Saved with the kit in the stock slot of the hidden 'Delay FX Routing' row, which nothing reads. Not for builds with dn2-cfw's tape echo (echo-names uses the same row for AGE). For dn2-cfw (notes/WOW01).",
  "device": "digitone-mk2",
  "os": "1.12",
  "sources": ["dw.s", "dw.c"],

@@ -1,0 +1,56 @@
+{
+ "id": "drive-type",
+ "version": "0.3",
+ "title": "Overdrive routing shown as a drive type (TUBE / FOLD)",
+ "category": "Examples",
+ "license": "GPL-2.0-or-later",
+ "author": "naturarum",
+ "description": "EXPERIMENT. For dn2-cfw builds whose DSP runs a wavefolder as the track overdrive's second type (OD.RT off = the stock overdrive, on = the wavefolder, both before the filter): the FX page's overdrive routing knob (row 0x131, k 99) is named Drive Type / OD.TY and shows TUBE or FOLD in place of Pre / Post. 0.2: its picture too, the word and a small transfer curve in place of PRE FLTR / POST FLTR. 0.3: FOLD's picture is one cycle of a wave with its crest and trough folded back. Labels and picture only: the row keeps its range, MIDI CC, NRPN, storage, p-locks and DSP frame word. On a stock DSP the names would be wrong.",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": [
+  "drive_type.c"
+ ],
+ "subscribe": [
+  {
+   "event": "ev_tick",
+   "fn": "drvt_tick",
+   "order": 50
+  }
+ ],
+ "exports": [
+  "drvt_state",
+  "drvt_ticks",
+  "drvt_gvalue",
+  "drvt_gx",
+  "drvt_gy",
+  "drvt_gflag",
+  "drvt_gcount"
+ ],
+ "sites": [
+  {
+   "addr": "0x401fcb48",
+   "stock": "4021c5d8",
+   "op": "ptr",
+   "target": "drvt_name",
+   "note": "row 0x131's descriptor +0x28: the long name, OVR Routing"
+  },
+  {
+   "addr": "0x401fcb50",
+   "stock": "4021c5e4",
+   "op": "ptr",
+   "target": "drvt_short",
+   "note": "row 0x131's descriptor +0x30: the short label, OD.RT"
+  },
+  {
+   "addr": "0x401fcb54",
+   "stock": "400e35bc",
+   "op": "ptr",
+   "target": "drvt_fmt",
+   "note": "row 0x131's descriptor +0x34: the value text, Pre / Post (shared with BW.RT and SR.RT, which keep it)"
+  }
+ ],
+ "requires": [
+  "core"
+ ]
+}

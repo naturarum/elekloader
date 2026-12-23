@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* boot-mark 0.3 (Digitone II OS 1.12): Digiwerk's own start-up animation, "scan and wave". A bar sweeps down and draws
+/* boot-mark (Digitone II OS 1.12): Digiwerk's own start-up animation, "scan and wave". A bar sweeps down and draws
  * DIGI over WERK and a version line (the release, then the build's 4-character name), a sine wave runs under it, an FM
  * operator's, its modulation deepening, then a wipe clears the screen. Drawn in code each frame, no stored frames,
  * over the stock tunnel, which still runs unseen.

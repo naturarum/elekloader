@@ -1,11 +1,11 @@
 {
  "id": "sample-machine",
- "version": "0.5",
- "title": "SAMPLE machine (MACHINE SEL, its own SYN page)",
+ "version": "1.0",
+ "title": "SAMPLER machine (MACHINE SEL, its own SYN page)",
  "category": "Examples",
  "license": "GPL-2.0-or-later",
  "author": "naturarum",
- "description": "EXPERIMENT: emulator-tested only. SAMPLE, machine type 5, in MACHINE SEL after SWARMER and before MIDI. The sound's type byte holds 5 (saved, loaded and sent to the DSP by the stock code; the load's bound goes from 4 to 5). On the main processor it is hosted by WaveTone: every stock routine that asks what the machine is made of is answered for WaveTone, but for its SYN page, which from 0.2 is SAMPLE's own, after the Digitakt II's Oneshot page: TUNE, PLAY (reverse, reverse loop, forward loop, forward), SAMP (by name), STRT, LEN, LOOP, LEV, on seven parameter rows of their own through param-grow (0x156-0x15c, the sound's SYN slots 25, 26, 28-32: saved with the sound, lockable per step; no MIDI CC of their own). The sample names are read from sample-store's image. The sound comes from the DSP: dn2-cfw's SAMPLE engine (SM4A) plays type 5 from these knobs; a stock DSP plays FM Tone for it. The sites and the host-type scheme follow upstream elekloader's machines-dn2 0.5, cut down to one machine. Lives beside vitel2's POOL (lfo-preset-shuffle), which hooks the first eight bytes of the same parameter-slot routine. 0.1 was WaveTone under another name (dn2-cfw's SM01 to SM03). For dn2-cfw's SM04. 0.4 (dn2-cfw's SM09, notes/SMP11): one SYN page laid out as the Digitakt II's waveform view: stock's own knob cells in their compact form above and below the sample's waveform (the outline from sample-store 0.8's catalog), marks at the start, end and loop point, the LEVEL knob at the left; a sample that is not in the DSP says why (loading with its progress, held, failed its check). The SYN view's draw is hooked at 0x4001817c and its tick slot at 0x401d4ddc. (0.3, in SM08, had the dials first and a waveform page second.) 0.5 (dn2-cfw's SM10, notes/SMP12): STRT, LEN and LOOP in hundredths; a playhead for each voice of the shown track that plays the shown sample (sample-store 0.9, SM9A); turning SAMP opens a list of the samples (YES takes, NO closes). The SYN view's key and knob slots (0x401d4db8, 0x401d4df4, and the knob thunk's 0x401d4eb0) and the call of the step routine at 0x400675be are hooked.",
+ "description": "SAMPLER, machine type 5, in MACHINE SEL after SWARMER and before MIDI. The sound's type byte holds 5 (saved, loaded and sent to the DSP by the stock code; the load's bound goes from 4 to 5). On the main processor it is hosted by WaveTone: every stock routine that asks what the machine is made of is answered for WaveTone, but for its SYN page, which from 0.2 is SAMPLER's own, after the Digitakt II's Oneshot page: TUNE, PLAY (reverse, reverse loop, forward loop, forward), SAMP (by name), STRT, LEN, LOOP, LEV, on seven parameter rows of their own through param-grow (0x156-0x15c, the sound's SYN slots 25, 26, 28-32: saved with the sound, lockable per step; no MIDI CC of their own). The sample names are read from sample-store's image. The sound comes from the DSP: dn2-cfw's SAMPLER engine (SM4A) plays type 5 from these knobs; a stock DSP plays FM Tone for it. The sites and the host-type scheme follow upstream elekloader's machines-dn2 0.5, cut down to one machine. Lives beside vitel2's POOL (lfo-preset-shuffle), which hooks the first eight bytes of the same parameter-slot routine. 0.1 was WaveTone under another name (dn2-cfw's SM01 to SM03). For dn2-cfw's SM04. 0.4 (dn2-cfw's SM09, notes/SMP11): one SYN page laid out as the Digitakt II's waveform view: stock's own knob cells in their compact form above and below the sample's waveform (the outline from sample-store 0.8's catalog), marks at the start, end and loop point, the LEVEL knob at the left; a sample that is not in the DSP says why (loading with its progress, held, failed its check). The SYN view's draw is hooked at 0x4001817c and its tick slot at 0x401d4ddc. (0.3, in SM08, had the dials first and a waveform page second.) 0.5 (dn2-cfw's SM10, notes/SMP12): STRT, LEN and LOOP in hundredths; a playhead for each voice of the shown track that plays the shown sample (sample-store 0.9, SM9A); turning SAMP opens a list of the samples (YES takes, NO closes). The SYN view's key and knob slots (0x401d4db8, 0x401d4df4, and the knob thunk's 0x401d4eb0) and the call of the step routine at 0x400675be are hooked.",
  "device": "digitone-mk2",
  "os": "1.12",
  "sources": [
@@ -147,6 +147,12 @@
    "stock": "4eb94011364e",
    "op": "keep2",
    "target": "smp_steps"
+  },
+  {
+   "addr": "0x400394ca",
+   "stock": "47f9400dc37c",
+   "op": "keep2",
+   "target": "smp_rowtype"
   },
   {
    "addr": "0x401d4eb0",

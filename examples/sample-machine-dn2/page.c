@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sample-machine-dn2 0.5 (Digitone II OS 1.12): SAMPLE's own SYN page, after the Digitakt II's sample page.
+/* sample-machine-dn2 1.0 (Digitone II OS 1.12): SAMPLER's own SYN page, after the Digitakt II's sample page.
  * EXPERIMENT: test builds only. dn2-cfw (github.com/naturarum/dn2-cfw) notes/SMP6-sample-page-and-one-build.md, and
  * notes/SMP10-sampler-library-design.md for the sample library it shows.
  *
@@ -16,14 +16,14 @@
  *   H     0x15c  32    Level           LEV    0..127    100      a number
  *
  * PLAY's order is the Digitakt II manual's (appendix A.2.1): reverse, reverse loop, forward loop, forward.
- * The rows are WaveTone's by ownership (SAMPLE's host type on the main processor, smp.s); smp.s answers the
- * slot-to-row routine for a SAMPLE sound with these rows, and with none for the SYN slots SAMPLE does not use, and
+ * The rows are WaveTone's by ownership (SAMPLER's host type on the main processor, smp.s); smp.s answers the
+ * slot-to-row routine for a SAMPLER sound with these rows, and with none for the SYN slots SAMPLER does not use, and
  * the page routines with the records below. No MIDI CC or NRPN of their own, no randomiser.
  *
  * The sample names are read from sample-store's copy of the DSP's directory (its region, 0x46800000: 'DWS2' as
  * 16-bit words; dn2-cfw tools/dspsplice/src/smp/smp_eng.h has the format).
  *
- * 0.4: one page (0.3 had the dials first and this second). smp_draw draws the whole body for a SAMPLE sound in
+ * 0.4: one page (0.3 had the dials first and this second). smp_draw draws the whole body for a SAMPLER sound in
  * place of the knob pictures (smp.s hooks the SYN view's draw, MultiSourcePageView 0x40018118, at 0x4001817c), laid
  * out as the Digitakt II lays out its waveform view (OS 1.17, SourcePageView's draw 0x40016eac, its waveform
  * 0x4010ee64, read and run in the emulator; dn2-cfw notes/SMP11-one-page.md):
@@ -115,7 +115,7 @@ const struct param_row smp_rows[] __attribute__((aligned(4))) = {
     { 0 }
 };
 
-/* the row of SYN slot 25 + i for a SAMPLE sound (smp.s, the slot-to-row routine); 0: none */
+/* the row of SYN slot 25 + i for a SAMPLER sound (smp.s, the slot-to-row routine); 0: none */
 const unsigned char smp_slotrow[8] = { 0x56, 0x57, 0, 0x58, 0x59, 0x5a, 0x5b, 0x5c };      /* + 0x100 */
 
 /* the page records (name, label, eight knobs' rows, then 10, Track Level, which ends a stock page). The names are
@@ -123,7 +123,7 @@ const unsigned char smp_slotrow[8] = { 0x56, 0x57, 0, 0x58, 0x59, 0x5a, 0x5b, 0x
  * -1: never freed, never shared) lies before it, as upstream elekloader's machines-dn2 builds them */
 struct rep { unsigned length, capacity; int references; char text[12]; };
 struct descriptor { const char *name, *label; unsigned params[9]; };
-static const struct rep rep_name = { 6, 6, -1, "SAMPLE" };
+static const struct rep rep_name = { 7, 7, -1, "SAMPLER" };
 static const struct rep rep_label = { 3, 3, -1, "SMP" };
 static const struct rep rep_tab = { 4, 4, -1, "SYN1" };
 const struct descriptor smp_typedesc = { rep_name.text, rep_label.text, { 0 } };
@@ -164,7 +164,7 @@ typedef void (*level_fn)(void *view, void *bmp, int);
 #define VOICE_TRACK(v) (*(const volatile signed char *)(0x40288305u + 0x14u * (v)))     /* the allocator's record */
 #define FULL (120 * 256)                /* STRT, LEN and LOOP: 8.8 of 0..120 */
 
-unsigned char smp_showing;              /* SAMPLE's page was the SYN view's last draw (smp.s clears it for others) */
+unsigned char smp_showing;              /* SAMPLER's page was the SYN view's last draw (smp.s clears it for others) */
 static unsigned char smp_was_busy;
 
 static int smp_bit(unsigned lo, unsigned hi, int slot)
@@ -463,7 +463,7 @@ void smp_draw(void *view, void *bmp)
     void *timers = (char *)view + 148;
     int v[8], k, x, y, i, a, b, l, n, slot, play, used, store;
     unsigned char lk;
-    unsigned cols[3];
+    unsigned cols[3], frames;
     char txt[24];
     smp_showing = 1;
     for (k = 0; k < 8; k++) {
@@ -522,10 +522,17 @@ void smp_draw(void *view, void *bmp)
         if (b > FULL)
             b = FULL;
         l = v[6] < a ? a : v[6] > b ? b : v[6];
+        /* 1.0: fewer than two frames to play, which the engine refuses (smp_eng.c, SMP_E_START): say why it is silent */
+        n = b - a;
+        frames = CATENT(slot)[8] << 24 | CATENT(slot)[9] << 16 | CATENT(slot)[10] << 8 | CATENT(slot)[11];
+        n = n <= 0 || (frames < 2u * FULL && (unsigned)n * frames < 2u * FULL);
+        if (n)
+            TEXTF(bmp, FONT, WX + WW / 2, WY + WH / 2 - 2, 2, a >= FULL ? "STRT AT THE END" : "LEN 0: NO SOUND");
         a = WX + a * (WW - 1) / FULL;
         b = WX + b * (WW - 1) / FULL;
         l = WX + l * (WW - 1) / FULL;
-        smp_wave(bmp, slot);
+        if (!n)
+            smp_wave(bmp, slot);
         smp_mark(bmp, a, 1);
         if (b != a)
             smp_mark(bmp, b, -1);
@@ -564,7 +571,7 @@ void smp_draw(void *view, void *bmp)
         smp_list_draw(bmp);
 }
 
-/* before the SYN view's tick (smp.s, the vtable's slot 11): a redraw every tick while the library loads and SAMPLE's
+/* before the SYN view's tick (smp.s, the vtable's slot 11): a redraw every tick while the library loads and SAMPLER's
    page shows, and one more when the load has ended; and one when a playhead has reached another column */
 void smp_pre_tick(void *view)
 {

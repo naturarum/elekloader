@@ -20,6 +20,10 @@
  * (the 0.13 Hz part adds about a tenth), scaled by the tempo (frame word 0xd8 = 120 x BPM: the delay's TIME step is 90000 / BPM samples) so the pitch depth
  * is the same at any tempo, and by 1 / 0.94 for the glide's loss at 0.55 Hz. WOW 0 and 1 (every existing kit) change
  * nothing: the frame is Elektron's, bit for bit.
+ *
+ * 0.2 (the owner, 2026-12-10): two halves. Up to 64 the wave is 0.1's, bit for bit: the two fixed waves, the knob
+ * their depth. From 64 to 127 the waves give way to a slewed random source (rs_run), all random at 127, on the
+ * same depth law, so 127 is the deepest and the least regular.
  */
 typedef unsigned long u32;
 typedef long s32;
@@ -36,10 +40,12 @@ typedef unsigned short u16;
 #define INV_KNOB    0x400c0986u     /* row 0x75's: the plain knob */
 #define CURVE_KNOB  0x44508e40u     /* row 0x75's acceleration curve */
 
+#ifndef DW_HOST                     /* a host test supplies its own SMOOTH16 and TEMPO */
 #define SMOOTH16 ((volatile s16 *)(0x800068e4u + 0xcc2u))   /* the smoothed FX row, word k at k */
+#define TEMPO  (*(volatile u16 *)(0x80005e60u + 0xd8u))     /* the frame's tempo word, 120 x BPM */
+#endif
 #define K_TIME 32
 #define K_WOW  40
-#define TEMPO  (*(volatile u16 *)(0x80005e60u + 0xd8u))     /* the frame's tempo word, 120 x BPM */
 
 struct pagerec {
     const char *sname, *lname;
@@ -92,15 +98,56 @@ static u32 ph1, ph2;
 #define INC1 1574836u               /* 0.55 Hz at 1500 frames/s: 0.55 / 1500 x 2^32 */
 #define INC2 372234u                /* 0.13 Hz */
 
+/* 0.2, the random half: a slewed random source. A new random target every 0.4 to 1.2 s (600..1799 frames), reached
+ * along half a cosine, so its speed stays in the band Elektron's delay follows (below about 1 Hz). Its swing is the
+ * waves' (1.45 at most). It runs all the time, so turning the knob never restarts it. */
+static u32 rs_x = 0x2545f491u;      /* xorshift32 */
+static s32 rs_from, rs_to;          /* Q15, |x| <= 32767 */
+static u32 rs_ph, rs_step, rs_left;
+
+static u32 rs_next(void)
+{
+    u32 x = rs_x;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return rs_x = x;
+}
+
+static s32 rs_run(u32 stir)
+{
+    s32 h;
+    if (!rs_left) {
+        u32 r, len;
+        rs_x ^= stir;               /* the knob's and the waves' state at this moment: no two runs alike */
+        if (!rs_x)
+            rs_x = 0x2545f491u;
+        r = rs_next();
+        len = 600u + (r >> 16) % 1200u;
+        rs_from = rs_to;
+        rs_to = (s32)(rs_next() >> 16) - 32768;
+        if (rs_to < -32767)
+            rs_to = -32767;
+        rs_step = 0x80000000u / len;        /* half a turn over the segment */
+        rs_ph = 0;
+        rs_left = len;
+    }
+    rs_left--;
+    rs_ph += rs_step;
+    h = (32767 - sin15(rs_ph + 0x40000000u)) >> 2;      /* (1 - cos) / 2 in Q14: 0 -> 16383 */
+    return rs_from + (((rs_to - rs_from) * h) >> 14);
+}
+
 void dw_frame(void)
 {
     volatile s16 *sm = SMOOTH16;
-    s32 q = sm[K_WOW], r, m, a8, s, d, t;
+    s32 q = sm[K_WOW], r, m, a8, s, d, t, rnd;
     u32 tw = TEMPO;
 
     ph1 += INC1;
     ph2 += INC2;
     dw_frames++;
+    rnd = rs_run((u32)q ^ ph1);
     if (q <= 0x100) {               /* WOW 0..1: Elektron's delay */
         dw_last = 0;
         return;
@@ -115,6 +162,13 @@ void dw_frame(void)
     m = (s32)(((u32)r * tw) >> 15);         /* (q / 32512)^2 x tw x 0.98444 */
     a8 = (m * 1865) >> 10;                  /* the swing in words x 256: 0.007005 / 0.98444 x 256 = 1.8216 */
     s = (sin15(ph1) * 4 + sin15(ph2) * 9 / 5) >> 2;     /* sin1 + 0.45 sin2, Q15, |s| <= 1.45 */
+    if (q > 0x4000) {               /* 0.2: above 64 the waves give way to the random source, all random at 127 */
+        s32 x = ((q - 0x4000) * 33) >> 4;   /* 0..0x3f00 -> 0..33264 */
+        if (x > 32768)
+            x = 32768;
+        rnd = rnd * 29 / 20;                /* the waves' swing, 1.45 */
+        s += (s32)(((rnd - s) >> 2) * (x >> 2)) >> 11;
+    }
     d = ((a8 >> 2) * s) >> 21;              /* words (a8 >> 2 keeps the product in 32 bits) */
     dw_last = d;
     t = sm[K_TIME] + d;

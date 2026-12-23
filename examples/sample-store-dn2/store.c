@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sample-store-dn2 0.9 (Digitone II OS 1.12): the SAMPLE machine's sample library.
+/* sample-store-dn2 1.0 (Digitone II OS 1.12): the SAMPLER machine's sample library.
  * dn2-cfw (github.com/naturarum/dn2-cfw) notes/SMP10-sampler-library-design.md is the contract: the +Drive's
  * 'DWS4' catalog, the pool, the USB messages (version 8). Earlier versions (0.1 to 0.7: one image sent whole) are in
  * this file's history and in notes/SMP1 to SMP9.
@@ -15,23 +15,24 @@
  *   those that pass get a directory entry; a change loads just the sample changed and never resets the DSP;
  * - everything that touches the +Drive or streams runs on a task of our own at priority 2 (below every stock task
  *   but the idle one, notes/SMP8 5); the steps with the DSP run in the frame interrupt as a list of operations;
- * - SAMPLE's knobs reach the DSP unsmoothed and with stock's modulation (notes/SMP9 2);
- * - SMP_TEST (test builds): CFPEEK, CARD, PROF, and X's peek of a DSP word.
+ * - SAMPLER's knobs reach the DSP unsmoothed and with stock's modulation (notes/SMP9 2);
+ * - SMP_TEST (test builds only, from the compiler's command line: dn2-cfw scripts/smd_build.py): CFPEEK, CARD, PROF,
+ *   and X's peek of a DSP word. Without it no message reads the unit's memory.
+ * - 1.0: an answer goes out whole, never into a SysEx message of the OS's own (usb_send).
  *
- * - 0.9: where the voices play, from the DSP's reply (SM9A and later), kept for SAMPLE's page (its playhead).
+ * - 0.9: where the voices play, from the DSP's reply (SM9A and later), kept for SAMPLER's page (its playhead).
  *
  * The DSP must be dn2-cfw's SM8A or later (it plays from the whole pool and answers the link); with any other
  * DSP the library is kept on the +Drive and nothing is loaded.
  */
 #include <stdint.h>
 
-#define SMP_TEST 1                          /* a test build: the diagnostic commands */
 
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 
-extern unsigned char fw_sysex_send(const void *data, unsigned length, const void *abort, unsigned port);
+extern void fw_usb_lock(void), fw_usb_unlock(void), fw_usb_put(unsigned length, const void *data);
 extern int32_t fw_card_read(u32 sector, u32 bytes, void *buf);
 extern int32_t fw_card_write(u32 sector, u32 bytes, const void *buf);
 extern void fw_task_create(void *tcb, void (*entry)(void), u32 prio, void *stack, u32 size);
@@ -826,7 +827,7 @@ static void ld_task(void)
     }
 }
 
-/* --- SAMPLE's knobs (notes/SMP9 2): for each voice slot of machine type 5 the frame's words of SYN slots 25..32
+/* --- SAMPLER's knobs (notes/SMP9 2): for each voice slot of machine type 5 the frame's words of SYN slots 25..32
    are the raw knob plus what stock's modulation added to the smoothed word. Stock's knob block 0x80003af0 (word i),
    its one-pole smoothing's 16.16 state 0x8000de60 + 4 i, the smoothed words 0x800068e4 + 2 i, to which 0x400db390
    adds the modulation in place, saturated to 0..0x7fff --- */
@@ -1104,8 +1105,45 @@ void smps_card_ready(int32_t status)
 }
 
 /* --- USB --- */
-static u8 out[512];                         /* DIR's 384 bytes packed; the OS sends any length in 144-byte pieces */
+static u8 out[512];                         /* DIR's 384 bytes packed */
 static u8 plain[14336];                     /* a WRITE of 6,144 words */
+
+/* 1.0: an answer over USB. The OS's sender (0x401236d2) takes the output's lock for 144 bytes at a time, so an answer
+ * sent through it from the MIDI task could land in the middle of a SysEx dump the OS is sending, and break both. Here
+ * the lock is held for the whole answer, and nothing goes out while the output is inside another SysEx message (the
+ * packet writer's own state, which the OS's clock sender asks too) or while its queue is long, as when nothing on the
+ * computer reads it (the writer would wait there with the lock held). Such an answer is dropped: the computer asks
+ * again. A dump broken off without its F7 leaves the state set: after two seconds without a byte it no longer counts */
+#define MIDI_OUT_ON (*(const volatile u32 *)0x446488d0u)
+#define USB_STATE   (*(const volatile u32 *)0x4058f210u)   /* 0xf0 inside a SysEx message */
+#define USB_QUEUED  (*(const volatile u32 *)0x4058f224u)   /* packet bytes the computer has not taken yet */
+#define USB_AT      (*(const volatile u32 *)0x4058f228u)   /* where the writer is in its ring */
+#define USB_ROOM 0x800u                     /* the writer waits from 0xffb on; an answer is 0x260 at most */
+
+static void usb_send(const u8 *p, u32 n)
+{
+    static u32 at, since;
+    u32 i, m, go;
+    if (!MIDI_OUT_ON)
+        return;
+    fw_usb_lock();
+    go = USB_QUEUED <= USB_ROOM;
+    if (USB_STATE != 0xf0u) {
+        at = 0xffffffffu;
+    } else if (USB_AT != at || USB_QUEUED) {
+        at = USB_AT;
+        since = frame_count;
+        go = 0;
+    } else if (frame_count - since < 3000u) {
+        go = 0;
+    }
+    if (go)
+        for (i = 0; i < n; i += m) {
+            m = n - i > 144u ? 144u : n - i;
+            fw_usb_put(m, p + i);
+        }
+    fw_usb_unlock();
+}
 
 static void reply(u32 cmd, u32 status, const u8 *body, u32 n)
 {
@@ -1128,7 +1166,7 @@ static void reply(u32 cmd, u32 status, const u8 *body, u32 n)
             out[k++] = body[i + j] & 0x7F;
     }
     out[k++] = 0xF7;
-    fw_sysex_send(out, k, 0, 2);
+    usb_send(out, k);
 }
 
 static void reply_state(u32 cmd, u32 status)

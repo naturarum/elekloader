@@ -1,10 +1,14 @@
 | SPDX-License-Identifier: GPL-2.0-or-later
 | sample-store-dn2 0.1 (Digitone II OS 1.12): the three hooks of store.c. ColdFire V4.
-| The stock routines, by the names upstream elekloader's core-dn2 0.5 gives them (its mod.json: SYSEX_SEND,
+| The stock routines, by the names upstream elekloader's core-dn2 0.5 gives them (its mod.json:
 | CARD_READ, CARD_WRITE); the SysEx hook is its sysex.s with one handler.
 	.text
-	.globl fw_sysex_send, fw_card_read, fw_card_write
-	.set fw_sysex_send, 0x401236d2
+	.globl fw_card_read, fw_card_write
+| 1.0: the USB MIDI output's own lock, and its packet writer (store.c, usb_send)
+	.globl fw_usb_lock, fw_usb_unlock, fw_usb_put
+	.set fw_usb_lock, 0x40004668        | (): the output's mutex 0x4664bde4, not counted
+	.set fw_usb_unlock, 0x40004678
+	.set fw_usb_put, 0x40004734         | (length, bytes): packets into the output's ring; keeps the SysEx state
 	.set fw_card_read, 0x4012c87a
 	.set fw_card_write, 0x4012ca60
 | 0.6: the kernel's task and semaphore calls (dn2-cfw notes/SMP8 5; arguments on the stack, C convention)
