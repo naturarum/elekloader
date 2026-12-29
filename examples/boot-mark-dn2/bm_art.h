@@ -1,6 +1,6 @@
 /* written by dn2-cfw's scripts/bm1_make_boot.py: boot-mark's picture, font and sine */
 #define BM_FRAMES 175
-#define BM_RELEASE "0.6"
+#define BM_RELEASE "0.7"
 #define BM_DIGI_ROW 3
 #define BM_WERK_ROW 24
 #define BM_LINE_ROW 45

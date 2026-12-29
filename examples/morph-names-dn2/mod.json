@@ -1,15 +1,29 @@
 {
  "id": "morph-names",
- "version": "0.1",
- "title": "Morph reverb names (EEEM)",
+ "version": "0.2",
+ "title": "Multi-reverb names (MRB)",
  "category": "Examples",
  "license": "GPL-2.0-or-later",
  "author": "naturarum",
- "description": "EXPERIMENT: emulator-tested only. For dn2-cfw's EEEM build, whose DSP runs MRB, a morphing reverb (room through hall to spring on one knob), in the reverb slot: the reverb page reads PRE DEC CHAR SIZE / VOL HPF TONE. C (was FREQ) is CHAR (\"Character\"), room at 0, hall in the middle, spring at 127; D (was GAIN) is SIZE; F (was LPF) is TONE. C and D are drawn as knobs instead of the stock shelf picture; DEC shows a plain number (no INF); a new kit starts at PRE 0, DEC 64, CHAR 64, SIZE 64, HPF 0, TONE 70. The title stays Reverb. Every knob keeps its MIDI CC, storage and DSP frame word; old kits keep their values. On a stock DSP the names would be wrong.",
+ "description": "For dn2-cfw builds whose DSP runs MRB, the multi-reverb, in the reverb slot: the reverb page reads PRE DEC CHAR SIZE / VOL HPF TONE. C (was FREQ) is CHAR (\"Character\"), a switch: ROOM, HALL, SPRING, with a picture of each; D (was GAIN) is SIZE; F (was LPF) is TONE. D is drawn as a knob instead of the stock shelf picture; DEC shows a plain number (no INF); a new kit starts at PRE 0, DEC 64, HALL, SIZE 64, HPF 0, TONE 70. The title stays Reverb. Every knob keeps its MIDI CC, storage and DSP frame word; a kit saved with CHAR 3..127 (MRB before 0.6.1) keeps its number, which the DSP and the page read as the nearest of the three. On a stock DSP the names would be wrong.",
  "device": "digitone-mk2",
  "os": "1.12",
  "sources": [
   "morph_names.c"
+ ],
+ "subscribe": [
+  {
+   "event": "ev_tick",
+   "fn": "mrn_tick",
+   "order": 50
+  }
+ ],
+ "exports": [
+  "mrn_state",
+  "mrn_gvalue",
+  "mrn_gx",
+  "mrn_gy",
+  "mrn_gcount"
  ],
  "sites": [
   {
@@ -41,6 +55,24 @@
    "stock": "402109a2",
    "op": "ptr",
    "target": "mrn_char_s"
+  },
+  {
+   "addr": "0x401fa0fc",
+   "stock": "00007f00",
+   "op": "bytes",
+   "new": "00000200"
+  },
+  {
+   "addr": "0x401fa100",
+   "stock": "00004000",
+   "op": "bytes",
+   "new": "00000100"
+  },
+  {
+   "addr": "0x401fa124",
+   "stock": "400e3030",
+   "op": "ptr",
+   "target": "mrn_fmt"
   },
   {
    "addr": "0x401fa154",

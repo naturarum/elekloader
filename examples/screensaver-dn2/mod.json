@@ -1,11 +1,11 @@
 {
  "id": "screensaver",
- "version": "0.1",
- "title": "A folding sine wave as the screensaver",
+ "version": "0.2",
+ "title": "A folding sine wave and DIGIWERK as the screensaver",
  "category": "Examples",
  "license": "GPL-2.0-or-later",
  "author": "naturarum",
- "description": "EXPERIMENT: emulator-tested only. After 15 minutes without input, with the sequencer stopped, a sine wave folds and unfolds on the dimmed screen, leaning up or down from round to round. 60 minutes after the last input the screen goes black and the lights go off, as on the stock OS. Any key, knob or the transport brings the screen back. The stock OS shows the page dimmed until 60 minutes. For dn2-cfw.",
+ "description": "EXPERIMENT: emulator-tested only. After 15 minutes without input, with the sequencer stopped, a sine wave folds and unfolds on the dimmed screen, leaning up or down from round to round; when it calms down, DIGIWERK appears above or below it. 60 minutes after the last input the screen goes black and the lights go off, as on the stock OS. Any key, knob or the transport brings the screen back. The stock OS shows the page dimmed until 60 minutes. For dn2-cfw.",
  "device": "digitone-mk2",
  "os": "1.12",
  "sources": [

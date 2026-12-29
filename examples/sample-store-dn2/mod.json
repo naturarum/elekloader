@@ -1,11 +1,11 @@
 {
  "id": "sample-store",
- "version": "1.0",
- "title": "SAMPLER machine: the sample library, from USB to the +Drive to the DSP",
+ "version": "1.3",
+ "title": "SAMPLER and MULTI machines: samples and multi-samples on the +Drive, 1,016 and 127 slots a project, the loader",
  "category": "Examples",
  "license": "GPL-2.0-or-later",
  "author": "naturarum",
- "description": "The SAMPLER machine's sample library (dn2-cfw notes/SMP10-sampler-library-design.md): 64 slots on the +Drive from sector 0x7c0000 ('DWS4': two copies of a catalog written in turn, a mark sector, then the samples' data, which mirror the DSP's pool of 400 MB). One sample at a time is put, removed, renamed, swapped or moved over USB SysEx messages of our own (F0 7D 'D' 'W' 'S', version 8); nothing else is sent again. The samples are loaded into the DSP over the Rapid GPIO page link by a loader task of its own (priority 2): at power-on all of them, each one's sum checked by the DSP, a change only the sample changed, without resetting the DSP. A load that does not end is not repeated at the next power-on (the mark); a move cut off resumes. SAMPLER's knobs reach the DSP unsmoothed and with stock's modulation. Test builds (compiled with SMP_TEST) also answer CFPEEK, CARD, PROF and X's peek. 0.9: the voices' positions from the DSP's reply (SM9A), for the page's playhead. 1.0: an answer goes out whole, never into a SysEx message of the OS's own. Needs core and dn2-cfw's SM8A or later as the DSP (it plays from the whole pool). Versions 0.1 to 0.7 sent one image whole (dn2-cfw's SM01 to SM07).",
+ "description": "The SAMPLER and MULTI machines' samples (dn2-cfw notes/SMP16-library-format-and-design.md): a library of up to 16,255 samples in folders on the +Drive (index 'DWS5' from sector 0x888000, data from 0x8c0000; every change through a journal), and for each project a list of 1,016 slots, 8 banks of 127. The list of the active project is on the +Drive at every change; a saved project carries its list in the unused ends of its stored kits, ten slots each, presets and kits the identity of their samples in words of a stored sound the OS leaves zero. A loader task of its own (priority 2) keeps the DSP's 400 MB of sample memory to what the list says, over the Rapid GPIO page link, each sample's sum checked by the DSP. Messages of our own over USB SysEx (F0 7D 'D' 'W' 'S', version 11) for dn2-cfw's Sample Library page. A library of 0.6 ('DWS4', store 1.0) is carried over where it lies and never written. 1.2 (dn2-cfw's DW08): entries of a kind it does not know, a later firmware's, are kept. 1.3 (dn2-cfw's 0.7, notes/MSM1-multi-sample-study.md section 11): multi-samples for MULTI, machine type 6: entries of kind 2, 127 slots a project (bank 8), their zones' tables kept in the region, and for each note of a voice of type 6 the zone chosen in the frame interrupt (key, velocity, round robin, chance) and named to the DSP. Test builds (SMP_TEST) also answer CFPEEK, CARD, PROF and X. Needs core and dn2-cfw's MS2A as the DSP (directory 'DWS3' of 1,152 entries; with RC7A to RC9E SAMPLER plays and MULTI stays silent).",
  "device": "digitone-mk2",
  "os": "1.12",
  "sources": [
@@ -33,6 +33,104 @@
    "op": "jsr",
    "target": "smps_h_card",
    "note": "the init task stores the card's status: the store, then smps_card_ready(status)"
+  },
+  {
+   "addr": "0x4004023e",
+   "stock": "4eb9400e15f8",
+   "op": "keep2",
+   "target": "smps_h_pack",
+   "note": "save a project: packed, then smps_project_packed(stored)"
+  },
+  {
+   "addr": "0x4003ffca",
+   "stock": "4eb94012ee4c",
+   "op": "keep2",
+   "target": "smps_kit_to_project",
+   "note": "a kit saved into its project (SAVE KIT, SAVE PATTERN ... TO PROJ): smps_kit_to_project(fs, kit, slot, sector, bytes) keeps the kit's end and brings the file's list up to it, then writes"
+  },
+  {
+   "addr": "0x40044192",
+   "stock": "4eb94012ee4c",
+   "op": "keep2",
+   "target": "smps_pattern_to_project",
+   "note": "a pattern saved into its project: the same for the slots the file does not have yet"
+  },
+  {
+   "addr": "0x400f6c98",
+   "stock": "4eb9400e18e6",
+   "op": "keep2",
+   "target": "smps_h_unpack",
+   "note": "load a project: unpacked, then smps_project_unpacked(stored)"
+  },
+  {
+   "addr": "0x40040478",
+   "stock": "4eb9400e2be6",
+   "op": "keep2",
+   "target": "smps_h_unpack2",
+   "note": "a project received over USB: the same"
+  },
+  {
+   "addr": "0x40042968",
+   "stock": "4eb9400e7aa4",
+   "op": "keep2",
+   "target": "smps_h_new",
+   "note": "a new project: smps_project_new()"
+  },
+  {
+   "addr": "0x40130180",
+   "stock": "4ebaed8a4fef000c",
+   "op": "jsr",
+   "target": "smps_h_preset_w",
+   "note": "a synth preset saved: smps_preset_write(record) first"
+  },
+  {
+   "addr": "0x4012f4b4",
+   "stock": "4ebaecde4fef000c",
+   "op": "jsr",
+   "target": "smps_h_preset_r",
+   "note": "a synth preset read: then smps_preset_read(record)"
+  },
+  {
+   "addr": "0x401316b6",
+   "stock": "4ebaf93a4fef000c",
+   "op": "jsr",
+   "target": "smps_h_kit_w",
+   "note": "a kit saved: smps_kit_write(stored) first"
+  },
+  {
+   "addr": "0x40131590",
+   "stock": "4ebaf6504fef000c",
+   "op": "jsr",
+   "target": "smps_h_kit_r",
+   "note": "a kit read: then smps_kit_read(stored)"
+  },
+  {
+   "addr": "0x40031ba4",
+   "stock": "4e56ffd048d73cfc",
+   "op": "jmp",
+   "target": "smps_h_track",
+   "note": "a sound onto a track: smps_sound_in(sound) first"
+  },
+  {
+   "addr": "0x4004ddf0",
+   "stock": "4fefffe848d73c0c",
+   "op": "jmp",
+   "target": "smps_h_pool",
+   "note": "a sound into the pool: the same"
+  },
+  {
+   "addr": "0x40031cd6",
+   "stock": "2f0a2f02246f000c",
+   "op": "jmp",
+   "target": "smps_h_kit",
+   "note": "a kit into the pattern: smps_kit_in(kit) first"
+  },
+  {
+   "addr": "0x4008474c",
+   "stock": "4e56ffd0206e0008",
+   "op": "jmp",
+   "target": "smps_h_kits",
+   "note": "a kit into every pattern: the same"
   }
  ],
  "resources": {
@@ -42,13 +140,17 @@
    "card-ready",
    "spi-tail-feed",
    "dsp-reply:0xa9c-0xabb",
-   "card:0x7c0000-0x888000",
-   "frame-voice-rows:type5",
+   "card:0x7c0000-0x2e1a000",
+   "frame-voice-rows:type5,type6",
    "rgpio:0x8c000000-0x8c000010",
    "os-task:prio2-loader",
    "os-read:usb-out-state-0x4058f210,0x4058f224,0x4058f228",
    "os-read:current-task-0x4664bcdc,ready-lists-0x4664bc9c,card-lock-0x4667bd00",
-   "os-read:knob-smoothing-0x8000de60,knob-modulation-0x800068e4"
+   "os-read:knob-smoothing-0x8000de60,knob-modulation-0x800068e4",
+   "os-read:voice-note-0x8000dda0,voice-velocity-0x8000dd40,voice-machine-record-0x80007670",
+   "os-read:project-slot-0x405ce899,project-name-0x4121997c,working-project-0x405ce96c,kit-0x800052a0,card-size-0x4461c6b0",
+   "stored-project:kit-tails-0x28b0-0x29ff",
+   "stored-sound:words-4,8,12,16,20,24,28-of-type5,type6"
   ],
   "regions": [
    {
@@ -60,5 +162,8 @@
  },
  "requires": [
   "core"
+ ],
+ "cflags": [
+  "-fno-jump-tables"
  ]
 }

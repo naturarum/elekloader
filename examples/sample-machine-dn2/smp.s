@@ -1,5 +1,9 @@
 | SPDX-License-Identifier: GPL-2.0-or-later
-| sample-machine-dn2 1.0 (dn2-cfw notes/SMP1-sample-machine-plan.md, step 3, and notes/SMP6): SAMPLER, machine type 5,
+| sample-machine-dn2 1.3 (dn2-cfw notes/MSM1-multi-sample-study.md section 11): a second machine, MULTI, machine type 6: the
+| multi-sample machine. It is hosted by WaveTone as SAMPLER is, has its own SYN page (page.c) and its own rows (0x15d on), and
+| goes through every hook below beside SAMPLER. What it brought is marked MSM.
+|
+| 1.0 (dn2-cfw notes/SMP1-sample-machine-plan.md, step 3, and notes/SMP6): SAMPLER, machine type 5,
 | in MACHINE SEL on OS 1.12. The DSP plays type 5 with dn2-cfw's own voice (SM1B and later; 0.2's knobs are the
 | engine's of SM4A); with a stock DSP it plays FM Tone.
 |
@@ -19,23 +23,29 @@
 	.globl smp_body, smp_tick, smp_enc_thunk, smp_rowtype
 
 	.set SAMPLER, 5
+	.set MULTI, 6                   | MSM
 	.set HOST, 1                    | WaveTone
 
-| MACHINE SEL's list (stock {0, 2, 1, 3, 4} at 0x401de168, copied into a vector at 0x4004d8e0..): SAMPLER before MIDI
+| MACHINE SEL's list (stock {0, 2, 1, 3, 4} at 0x401de168, copied into a vector at 0x4004d8e0..): SAMPLER and MULTI
+| before MIDI
 	.balign 4
 smp_list:
-	.long 0, 2, 1, 3, SAMPLER, 4
+	.long 0, 2, 1, 3, SAMPLER, MULTI, 4
 smp_list_end:
 s_name:	.asciz "Sampler"
 s_label: .asciz "SMP"
+m_name:	.asciz "Multi"
+m_label: .asciz "MLT"
 	.balign 2
 
 | the list's group (0x40059274: 1 the synths, 2 MIDI), hooked at 0x4005927a (moveq #3,d1; cmp.l d0,d1; bge.s): d0 the
 | type. SAMPLER is a synth
 smp_group:
 	cmpi.l #SAMPLER,%d0
+	beq.s 3f
+	cmpi.l #MULTI,%d0
 	bne.s 1f
-	moveq #1,%d0
+3:	moveq #1,%d0
 	rts
 1:	moveq #3,%d1
 	cmp.l %d0,%d1
@@ -48,8 +58,13 @@ smp_group:
 smp_name:
 	moveq #SAMPLER,%d1
 	cmp.l 4(%sp),%d1
-	bne.s 1f
+	bne.s 2f
 	move.l #s_name,%d0
+	rts
+2:	moveq #MULTI,%d1
+	cmp.l 4(%sp),%d1
+	bne.s 1f
+	move.l #m_name,%d0
 	rts
 1:	moveq #4,%d1
 	move.l 4(%sp),%d0
@@ -57,8 +72,13 @@ smp_name:
 smp_label:
 	moveq #SAMPLER,%d1
 	cmp.l 4(%sp),%d1
-	bne.s 1f
+	bne.s 2f
 	move.l #s_label,%d0
+	rts
+2:	moveq #MULTI,%d1
+	cmp.l 4(%sp),%d1
+	bne.s 1f
+	move.l #m_label,%d0
 	rts
 1:	moveq #4,%d1
 	move.l 4(%sp),%d0
@@ -66,8 +86,11 @@ smp_label:
 smp_hint:
 	moveq #SAMPLER,%d1
 	cmp.l 4(%sp),%d1
+	beq.s 2f
+	moveq #MULTI,%d1
+	cmp.l 4(%sp),%d1
 	bne.s 1f
-	clr.l %d0
+2:	clr.l %d0
 	rts
 1:	moveq #4,%d1
 	move.l 4(%sp),%d0
@@ -80,8 +103,11 @@ smp_hint:
 smp_permit:
 	moveq #SAMPLER,%d0
 	cmp.l 4(%sp),%d0
+	beq.s 2f
+	moveq #MULTI,%d0
+	cmp.l 4(%sp),%d0
 	bne.s 1f
-	moveq #HOST,%d0
+2:	moveq #HOST,%d0
 	move.l %d0,4(%sp)
 1:	move.l %d2,-(%sp)
 	moveq #4,%d2
@@ -93,8 +119,13 @@ smp_permit:
 smp_desc:
 	moveq #SAMPLER,%d1
 	cmp.l 4(%sp),%d1
-	bne.s 1f
+	bne.s 2f
 	move.l #smp_typedesc,%d0
+	rts
+2:	moveq #MULTI,%d1
+	cmp.l 4(%sp),%d1
+	bne.s 1f
+	move.l #msm_typedesc,%d0
 	rts
 1:	moveq #4,%d1
 	move.l 4(%sp),%d0
@@ -104,8 +135,11 @@ smp_desc:
 smp_pagecount:
 	moveq #SAMPLER,%d1
 	cmp.l 4(%sp),%d1
+	beq.s 2f
+	moveq #MULTI,%d1
+	cmp.l 4(%sp),%d1
 	bne.s 1f
-	moveq #1,%d0
+2:	moveq #1,%d0
 	rts
 1:	moveq #4,%d1
 	move.l 4(%sp),%d0
@@ -117,9 +151,14 @@ smp_pagecount:
 smp_page:
 	moveq #SAMPLER,%d1
 	cmp.l 8(%sp),%d1
-	bne.s 1f
+	bne.s 3f
 	move.l #smp_pagedesc,%d0
-	tst.l 12(%sp)
+	bra.s 4f
+3:	moveq #MULTI,%d1
+	cmp.l 8(%sp),%d1
+	bne.s 1f
+	move.l #msm_pagedesc,%d0
+4:	tst.l 12(%sp)
 	beq.s 2f
 	move.l #0x42433bd4,%d0
 2:	move.l (%sp)+,%d2
@@ -132,9 +171,15 @@ smp_page:
 | first eight bytes (move.l d2,-(sp); moveq #100,d1; movea.l 8(sp),a0), which vitel2's POOL takes and hands back
 | here: move.l 12(sp),d0; movea.l 16(sp),a1. d1 and a0 are live; d0 is loaded next
 smp_param:
+	lea smp_slotrow,%a1
 	moveq #SAMPLER,%d0
 	cmp.l 12(%sp),%d0
+	beq.s 6f
+	lea msm_slotrow,%a1             | MSM: the same for a MULTI sound, with its own rows
+	moveq #MULTI,%d0
+	cmp.l 12(%sp),%d0
 	bne.s 5f
+6:
 	| 0.2: a SYN slot (25..64) of a SAMPLER sound: SAMPLER's own row (page.c's smp_slotrow, slots 25..32), or none; the
 	| routine's own way out (d2 back, rts), as upstream elekloader's machines-dn2 leaves it. Any other slot: WaveTone's
 	move.l %a0,%d0
@@ -143,7 +188,6 @@ smp_param:
 	bhi.s 3f
 	cmpi.l #7,%d0
 	bhi.s 2f
-	lea smp_slotrow,%a1
 	mvz.b (%a1,%d0.l),%d0
 	tst.l %d0
 	beq.s 4f
@@ -200,15 +244,24 @@ smp_real_return:
 | 1.0: SAMPLER's own rows, which stand under WaveTone, are no other sound's
 smp_owner:
 	mvs.b 0xde(%a0),%d3
+	move.l %d2,%d0
+	subi.l #0x156,%d0               | 0..6: SAMPLER's rows; 7..11: MULTI's (0x15d to 0x161)
 	cmpi.l #SAMPLER,%d3
 	bne.s 1f
 	moveq #HOST,%d3
+	subq.l #7,%d0                   | MSM: a SAMPLER sound has none of MULTI's rows
+	cmpi.l #4,%d0
+	bls.s 4f
 	bra.s 2f
-1:	move.l %d2,%d0
-	subi.l #0x156,%d0
+1:	cmpi.l #MULTI,%d3               | MSM: and a MULTI sound none of SAMPLER's
+	bne.s 3f
+	moveq #HOST,%d3
 	cmpi.l #6,%d0
+	bls.s 4f
+	bra.s 2f
+3:	cmpi.l #11,%d0                  | any other sound: neither machine's (6 in 1.0: SAMPLER's seven)
 	bhi.s 2f
-	moveq #-1,%d3
+4:	moveq #-1,%d3
 2:	move.l %d2,-(%sp)
 	jmp 0x40036c2a
 
@@ -218,8 +271,12 @@ smp_rowtype:
 	move.l 4(%sp),%d0
 	subi.l #0x156,%d0
 	cmpi.l #6,%d0
-	bhi.s 1f
+	bhi.s 2f
 	moveq #SAMPLER,%d0
+	rts
+2:	cmpi.l #11,%d0                  | MSM: 0x15d to 0x161 are MULTI's
+	bhi.s 1f
+	moveq #MULTI,%d0
 	rts
 1:	jmp 0x400dc37c
 
@@ -233,11 +290,19 @@ smp_body:
 	moveq #SAMPLER,%d1
 	cmp.l %d0,%d1
 	beq.s 1f
+	moveq #MULTI,%d1                | MSM
+	cmp.l %d0,%d1
+	beq.s 2f
 	clr.b smp_showing
 	jmp 0x40018182
 1:	move.l %d2,-(%sp)
 	move.l %a2,-(%sp)
 	jsr smp_draw
+	addq.l #8,%sp
+	jmp 0x400182c6
+2:	move.l %d2,-(%sp)
+	move.l %a2,-(%sp)
+	jsr msm_draw
 	addq.l #8,%sp
 	jmp 0x400182c6
 
