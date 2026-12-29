@@ -1,11 +1,11 @@
 {
  "id": "sample-store",
- "version": "1.3",
+ "version": "1.4",
  "title": "SAMPLER and MULTI machines: samples and multi-samples on the +Drive, 1,016 and 127 slots a project, the loader",
  "category": "Examples",
  "license": "GPL-2.0-or-later",
  "author": "naturarum",
- "description": "The SAMPLER and MULTI machines' samples (dn2-cfw notes/SMP16-library-format-and-design.md): a library of up to 16,255 samples in folders on the +Drive (index 'DWS5' from sector 0x888000, data from 0x8c0000; every change through a journal), and for each project a list of 1,016 slots, 8 banks of 127. The list of the active project is on the +Drive at every change; a saved project carries its list in the unused ends of its stored kits, ten slots each, presets and kits the identity of their samples in words of a stored sound the OS leaves zero. A loader task of its own (priority 2) keeps the DSP's 400 MB of sample memory to what the list says, over the Rapid GPIO page link, each sample's sum checked by the DSP. Messages of our own over USB SysEx (F0 7D 'D' 'W' 'S', version 11) for dn2-cfw's Sample Library page. A library of 0.6 ('DWS4', store 1.0) is carried over where it lies and never written. 1.2 (dn2-cfw's DW08): entries of a kind it does not know, a later firmware's, are kept. 1.3 (dn2-cfw's 0.7, notes/MSM1-multi-sample-study.md section 11): multi-samples for MULTI, machine type 6: entries of kind 2, 127 slots a project (bank 8), their zones' tables kept in the region, and for each note of a voice of type 6 the zone chosen in the frame interrupt (key, velocity, round robin, chance) and named to the DSP. Test builds (SMP_TEST) also answer CFPEEK, CARD, PROF and X. Needs core and dn2-cfw's MS2A as the DSP (directory 'DWS3' of 1,152 entries; with RC7A to RC9E SAMPLER plays and MULTI stays silent).",
+ "description": "The SAMPLER and MULTI machines' samples (dn2-cfw notes/SMP16-library-format-and-design.md): a library of up to 16,255 samples in folders on the +Drive (index 'DWS5' from sector 0x888000, data from 0x8c0000; every change through a journal), and for each project a list of 1,016 slots, 8 banks of 127. The list of the active project is on the +Drive at every change; a saved project carries its list in the unused ends of its stored kits, ten slots each, presets and kits the identity of their samples in words of a stored sound the OS leaves zero. A loader task of its own (priority 2) keeps the DSP's 400 MB of sample memory to what the list says, over the Rapid GPIO page link, each sample's sum checked by the DSP. Messages of our own over USB SysEx (F0 7D 'D' 'W' 'S', version 11) for dn2-cfw's Sample Library page. A library of 0.6 ('DWS4', store 1.0) is carried over where it lies and never written. 1.2 (dn2-cfw's DW08): entries of a kind it does not know, a later firmware's, are kept. 1.3 (dn2-cfw's 0.7, notes/MSM1-multi-sample-study.md section 11): multi-samples for MULTI, machine type 6: entries of kind 2, 127 slots a project (bank 8), their zones' tables kept in the region, and for each note of a voice of type 6 the zone chosen in the frame interrupt (key, velocity, round robin, chance) and named to the DSP. 1.4 (dn2-cfw's 0.7.1, notes/SMP17-the-shared-part-of-the-drive.md): lives in the library that dn2mk2, RIFT and Wishes share ('DN2L', from sector 0x700000): every sample and the tables have an entry there, so those firmwares go round them, and theirs are never written over; the tables move when one of theirs lies at 0x888000. Test builds (SMP_TEST) also answer CFPEEK, CARD, PROF and X. Needs core and dn2-cfw's MS2A as the DSP (directory 'DWS3' of 1,152 entries; with RC7A to RC9E SAMPLER plays and MULTI stays silent).",
  "device": "digitone-mk2",
  "os": "1.12",
  "sources": [
@@ -140,7 +140,7 @@
    "card-ready",
    "spi-tail-feed",
    "dsp-reply:0xa9c-0xabb",
-   "card:0x7c0000-0x2e1a000",
+   "card:0x6f0000-0x2e1a000",
    "frame-voice-rows:type5,type6",
    "rgpio:0x8c000000-0x8c000010",
    "os-task:prio2-loader",

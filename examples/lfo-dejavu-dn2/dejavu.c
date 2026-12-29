@@ -223,9 +223,10 @@ static const u8 dv_hi[7][12] = {
 static const u8 dv_tune_k[4][3] = { {50, 0, 0}, {25, 31, 48}, {25, 0, 0}, {25, 0, 0} };
 
 /* 0.2, KEY: the pattern playing (the sequencer's pointer; a trig's notes are built from it) and KEYBOARD SETUP's
- * scale and root in it: track t's at + 0x6a5 t + 0x492 / + 0x494, the pattern's at + 0x1dd40 + 0x1d / + 0x1f, bit 2
- * of + 0x1dd40 + 0x21 set when they are per track (the stock getters 0x4003bdb2, 0x4003bce2, 0x4003ac0c read the
- * same fields). A scale: -1 Chromatic, 0..34 a row of the stock table 0x4020e358 (8 notes, -1 after the last). */
+ * scale, mode and root in it: track t's at + 0x6a5 t + 0x492 / 0x493 / 0x494, the pattern's at + 0x1dd40 + 0x1d / 0x1e /
+ * 0x1f. 0.4: which of the two counts is said for each by a bit of its own in + 0x1dd40 + 0x21 (bit 2 SCALE, bit 0 MODE,
+ * bit 1 ROOT, set: per track), and MODE CHORD MEMORY (5) has no scale, as arp-modes 0.4 reads them; until 0.3 the root
+ * went by SCALE's bit (found by the port to dn2-wishes). A scale: -1 Chromatic, 0..34 a row of the stock table 0x4020e358 (8 notes, -1 after the last). */
 #define PLAYING    ((u8 *volatile *)0x42c5b9a0)
 #define SCALE_TAB  ((const s32 *)0x4020e358)
 #define VOICE_NOTE ((volatile u32 *)0x8000dda0)          /* voice v's note << 16, the transposes added (0x40026a44) */
@@ -233,24 +234,23 @@ static const u8 dv_tune_k[4][3] = { {50, 0, 0}, {25, 31, 48}, {25, 0, 0}, {25, 0
 /* -> the scale's classes from its root (bit c: class c), and the root (0..11) */
 static int key_classes(int t, int *root)
 {
-    const u8 *p = *PLAYING;
-    int sc, rt, i, m = 0;
+    const u8 *p = *PLAYING, *tr, *hd;
+    int sc, rt, md, sw, i, m = 0;
 
     *root = 0;
     if (!p)
         return 0xfff;
-    if (p[0x1dd40 + 0x21] & 4) {
-        sc = (signed char)p[0x6a5 * t + 0x492];
-        rt = (signed char)p[0x6a5 * t + 0x494];
-    } else {
-        sc = (signed char)p[0x1dd40 + 0x1d];
-        rt = (signed char)p[0x1dd40 + 0x1f];
-    }
+    tr = p + 0x6a5 * t;
+    hd = p + 0x1dd40;
+    sw = hd[0x21];
+    sc = (signed char)(sw & 4 ? tr[0x492] : hd[0x1d]);
+    rt = (signed char)(sw & 2 ? tr[0x494] : hd[0x1f]);
+    md = (signed char)(sw & 1 ? tr[0x493] : hd[0x1e]);
     rt %= 12;
     if (rt < 0)
         rt += 12;
     *root = rt;
-    if (sc < 0 || sc > 34)
+    if (sc < 0 || sc > 34 || md == 5)
         return 0xfff;
     for (i = 0; i < 8; i++) {
         int n = SCALE_TAB[8 * sc + i];

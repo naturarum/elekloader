@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sample-machine-dn2 1.3 (Digitone II OS 1.12): SAMPLER's own SYN page, after the Digitakt II's sample page, and MULTI's.
+/* sample-machine-dn2 1.4 (Digitone II OS 1.12): SAMPLER's own SYN page, after the Digitakt II's sample page, and MULTI's.
+ * 1.4: with a trig held, the first move in the list locks the slot it shows, not the track's own (smp_set).
  * dn2-cfw (github.com/naturarum/dn2-cfw) notes/SMP6-sample-page-and-one-build.md, and notes/SMP16-library-format-and-design.md
  * for the samples it shows (sample-store 1.1: a library on the +Drive, 1,016 slots a project).
  *
@@ -658,18 +659,19 @@ int smp_steps(void *timers, int knob, int units, const void *settings, int pushe
     return f ? f : STEPS(timers, knob, units, settings, pushed);
 }
 
-/* SAMP = word, in the sound or in the held trig's lock, through stock's own handling of a turn */
+/* SAMP = word, in the sound or in the held trig's lock, through stock's own handling of a turn. Twice if need be: on a step
+   without the lock, the first turn only makes it, with the value the track has (notes/SF02 section 1) */
 static void smp_set(void *view, unsigned word)
 {
-    int d = (int)word - smp_samp_now(view);
-    if (!d)
-        return;
-    smp_turn_s.w[3] = 4;
-    smp_turn_s.w[4] = d > 0 ? 1 : -1;
-    ((unsigned char *)&smp_turn_s)[20] = 0;
-    smp_force = d;
-    STOCK_TURN(view, &smp_turn_s);
-    smp_force = 0;
+    int d, i;
+    for (i = 0; i < 2 && (d = (int)word - smp_samp_now(view)) != 0; i++) {
+        smp_turn_s.w[3] = 4;
+        smp_turn_s.w[4] = d > 0 ? 1 : -1;
+        ((unsigned char *)&smp_turn_s)[20] = 0;
+        smp_force = d;
+        STOCK_TURN(view, &smp_turn_s);
+        smp_force = 0;
+    }
 }
 
 static void smp_move(void *view, int d)

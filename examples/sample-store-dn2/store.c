@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* sample-store-dn2 1.3 (Digitone II OS 1.12): the SAMPLER machine's samples: a library on the +Drive, 1,016 slots for
+/* sample-store-dn2 1.4 (Digitone II OS 1.12): the SAMPLER machine's samples: a library on the +Drive, 1,016 slots for
  * every project, and the loader that keeps the DSP's sample memory to what the project's list says. 1.3: and the multi-samples of
  * MULTI, machine type 6, with 127 slots for every project (dn2-cfw notes/MSM1-multi-sample-study.md section 11): an entry of kind 2 in the same
  * library, one piece with its zones' table in front of their sound; which zone a note plays is chosen here (multi_knobs).
  * dn2-cfw (github.com/naturarum/dn2-cfw) notes/SMP16-library-format-and-design.md is the contract: the +Drive's tables, the
  * fields in projects, presets and kits, the directory, the USB messages (version 11; 10 without multi-samples). 1.0 (0.6: one library of 64 slots,
  * 'DWS4') is in this file's history and notes/SMP10.
+ * 1.4: every sample of ours has an entry in the library that dn2mk2, RIFT and Wishes share, and theirs are never written over (shared.c, notes/SMP17).
  *
  * Who runs what:
  * - the loader task (ld_task, ours, priority 2, below every stock task but the idle one): everything that touches the
@@ -40,7 +41,10 @@ extern void fw_sem_give(void *sem);
 #define S4_END 0x888000u
 #define CAT_BYTES 20480u
 #define CAT_B_SEC 48u
-#define S5 0x888000u
+#define S5_HOME 0x888000u                   /* our tables, unless another firmware's sample lay there first (notes/SMP17) */
+#define TAB_SECS 0x5000u
+static u32 s5 = S5_HOME;
+#define S5 s5
 #define SEC_SUPER S5                        /* and 8 on */
 #define SEC_JA (S5 + 0x10u)
 #define SEC_JB (S5 + 0x90u)
@@ -50,7 +54,8 @@ extern void fw_sem_give(void *sem);
 #define SEC_MARK (S5 + 0x2a0u)
 #define SEC_INDEX (S5 + 0x400u)
 #define SEC_EXTRA (S5 + 0x1000u)
-#define DATA5 0x8c0000u
+#define DATA5 0x8c0000u                     /* ours go here and up; the card's last GiB stays free (notes/SMP17) */
+#define TOP_RESERVE 0x200000u
 #define CARD_MAX 0x2e1a000u                 /* the card as Elektron's OS knows it (notes/SMP3 6) */
 #define CARD_SECTORS (*(const volatile u32 *)0x4461c6b0u)
 #define UNIT 16u                            /* sectors: a sample's data begin on a multiple */
@@ -91,6 +96,12 @@ extern void fw_sem_give(void *sem);
 #define ZT_ROOM 0x5000u
 #define KMAP(z) ((volatile u16 *)(0x47100000u + 256u * (z)))        /* its key map: the first zone to try, 0xffff none */
 #define RRC(z) ((volatile u32 *)(0x47110000u + 512u * (z)))         /* its round-robin counters, one a key */
+/* 0x47120000 to 0x47400000 is left free */
+#define LX ((u8 *)0x47400000u)              /* 1.4: the shared library's entries as they lie on the +Drive (1 MB) */
+#define LF ((u8 *)0x47500000u)              /* its first 64 folders */
+#define LOF ((volatile u16 *)0x47501000u)   /* library number -> its entry there + 1 */
+#define FBITS ((volatile u32 *)0x47510000u) /* the units another firmware's samples lie in: never freed */
+#define L_N 16384u
 #define MVOICE SMS_MVOICE
 #define LIST SMS_LIST
 #define VIEW SMS_VIEW
@@ -123,7 +134,11 @@ ENDS(0x46b00000u, 0xc3e000u - 0xae0200u, 0x46d00000u);      /* PROJ */
 ENDS(0x46d00000u, 0xc3e000u - 0xae0200u, 0x46e80000u);      /* EARLY */
 ENDS(0x46e80000u, ZT_N * ZT_ROOM, 0x47100000u);             /* ZT */
 ENDS(0x47100000u, ZT_N * 256u, 0x47110000u);                /* KMAP */
-ENDS(0x47110000u, ZT_N * 512u, 0x47800000u);                /* RRC, the region's end */
+ENDS(0x47110000u, ZT_N * 512u, 0x47120000u);                /* RRC */
+ENDS(0x47400000u, 64u * L_N, 0x47500000u);                  /* LX */
+ENDS(0x47500000u, 2048u, 0x47501000u);                      /* LF */
+ENDS(0x47501000u, 2u * SMS_NUMS, 0x47510000u);              /* LOF */
+ENDS(0x47510000u, (CARD_MAX - DATA5) / UNIT / 8u + 4u, 0x47600000u);    /* FBITS; the region goes to 0x47800000 */
 _Static_assert((u32)SMS_HEADS == 0x46801080u && (u32)SMS_LIST == 0x46840000u && (u32)SMS_VIEW == 0x4684a000u && (u32)SMS_FOLD == 0x46850000u
                && (u32)SMS_INDEX == 0x46900000u && sizeof(struct sms_rec) == 32 && sizeof(struct sms_ent) == 64
                && sizeof(struct sms_folder) == 32 && sizeof(struct sms_view) == 16, "store.h's part of it");
@@ -287,6 +302,8 @@ static volatile int32_t card_res;           /* the +Drive's last result */
 
 static volatile u32 d_misc, d_list[3], d_fold, d_index[64];         /* sectors to save: misc 1 the superblock, 2 the
                                                active project's header; then a bit a sector */
+static volatile u32 l_del[L_N / 32u], l_due[SMS_NUMS / 32u], l_del_due;     /* the shared library: entries to clear, numbers whose entry is to be written */
+static u32 l_strange;                       /* a list of theirs that we do not know: nothing at all is written (cardw), and nothing new comes */
 static volatile u32 jseq, home_due;         /* the journal's sequence; sectors of it still to reach their places */
 
 static volatile u32 card_end, units_n, units_free, n_samples, n_folders, birth_next, num_next;
@@ -312,6 +329,7 @@ static volatile struct {
     u32 num, have, sum, crc;
     u32 off, bytes, psum, pcrc;             /* the piece */
     u32 unit, units;
+    u32 adl, padl;                          /* the Adler-32 the shared library wants, as crc and pcrc */
 } put;
 static struct sms_ent put_e;
 static u8 put_req[306];                     /* PUT's own words, to know the same one again; the outline at 46 */
@@ -584,16 +602,31 @@ static u32 adopt(u32 w, u32 kind)
 }
 
 /* --- the +Drive's units in use --- */
-static void units_mark(u32 u, u32 n, u32 on)
+static u32 ones(u32 w)
 {
-    u32 i, s;
-    for (i = u; i < u + n && i < units_n; i++)
-        if (bit(BITS, i) != on) {
-            setbit(BITS, i, on);
-            s = irq_off();
-            units_free += on ? -1u : 1u;
-            irq_on(s);
-        }
+    w -= (w >> 1) & 0x55555555u;
+    w = (w & 0x33333333u) + ((w >> 2) & 0x33333333u);
+    return (((w + (w >> 4)) & 0x0f0f0f0fu) * 0x01010101u) >> 24;
+}
+
+static u32 units_mask(u32 i, u32 end)       /* the bits from i on in its word, below end */
+{
+    u32 m = 0xffffffffu << (i & 31u);
+    return end - (i & ~31u) < 32u ? m & ((1u << (end & 31u)) - 1u) : m;
+}
+
+static void units_mark(u32 u, u32 n, u32 on)    /* 1.4: what lies in another firmware's sample is never free */
+{
+    u32 i, m, w, v, s, end = n > units_n || u > units_n - n ? units_n : u + n;
+    for (i = u; i < end; i = (i | 31u) + 1u) {
+        m = units_mask(i, end);
+        s = irq_off();
+        w = BITS[i >> 5];
+        v = on ? w | m : w & (~m | FBITS[i >> 5]);
+        BITS[i >> 5] = v;
+        units_free += ones(w) - ones(v);
+        irq_on(s);
+    }
 }
 
 static u32 units_find(u32 n)                /* the first run of n free units, or ~0 */
@@ -639,6 +672,11 @@ static void drop_num(u32 num)
         if (guest[n].num == num)
             guest[n].num = 0;
     s = irq_off();
+    if (LOF[num]) {                         /* its entry in the shared library goes first: commit */
+        setbit(l_del, LOF[num] - 1u, 1);
+        l_del_due = 1;
+        LOF[num] = 0;
+    }
     zero32(&INDEX[num], 16);
     irq_on(s);
     setbit(d_index, num >> 3, 1);
@@ -753,7 +791,7 @@ static void act_build(volatile u8 *b)
 
 static int32_t cardw(u32 sector, u32 bytes, const void *buf)
 {
-    int32_t r = fw_card_write(sector, bytes, buf);
+    int32_t r = l_strange ? -1 : fw_card_write(sector, bytes, buf);
     if (r)
         card_res = r;
     return r;
@@ -766,6 +804,13 @@ static int32_t cardr(u32 sector, u32 bytes, void *buf)
         card_res = r;
     return r;
 }
+
+static u32 le32(const volatile u8 *p)
+{
+    return p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+#include "shared.c"
 
 /* the sectors of a journal place (in b) to their places, neighbours in one write */
 static int32_t homes(const u8 *b)
@@ -787,7 +832,7 @@ static int32_t homes(const u8 *b)
 
 static u32 dirty(void)
 {
-    u32 i, d = d_misc | d_list[0] | d_list[1] | d_list[2] | d_fold | home_due;
+    u32 i, d = d_misc | d_list[0] | d_list[1] | d_list[2] | d_fold | home_due | l_del_due;
     for (i = 0; i < 64; i++)
         d |= d_index[i];
     return d;
@@ -822,6 +867,11 @@ static int32_t commit(void)
     while (dirty()) {
         sms.step = ST_SAVING;
         act_follow();
+        if (l_del_due) {
+            r = l_drops();
+            if (r)
+                return r;
+        }
         if (home_due) {                     /* a transaction in the journal that did not reach its places yet */
             r = homes(JBUF);
             if (r)
@@ -870,7 +920,9 @@ static int32_t commit(void)
         put32(JBUF + 8, jn);
         put32(JBUF + 12, crc32(JBUF + 512, 512u * jn));
         seal(JBUF);
-        r = cardw((jseq + 1u) & 1u ? SEC_JB : SEC_JA, 512u * (1u + jn), JBUF);
+        r = l_del_due ? l_drops() : 0;      /* removed since: their entries before ours here too */
+        if (!r)
+            r = cardw((jseq + 1u) & 1u ? SEC_JB : SEC_JA, 512u * (1u + jn), JBUF);
         if (r) {
             jundo();
             return r;
@@ -1591,11 +1643,6 @@ static u32 samp_word(u32 v, u32 raw, int32_t mod)
 #define MSM_SCAN 64u                        /* zones tried for one note at most (the page packs no key deeper) */
 static struct { u16 n, zone, mode; } mv[16];        /* a voice's last choice */
 static u32 multi_seed = 0x2545F491u;
-
-static u32 le32(const volatile u8 *p)
-{
-    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
-}
 
 /* MULT's word -> the directory's entry, 0 nothing to play: as samp_word, the modulation moving the slot; a library value is the one
    multi-sample that is heard without a slot (entry 1024) */
@@ -2737,6 +2784,7 @@ static void ent_put(u32 num, struct sms_ent *e)
     e->birth = birth_next++;
     s = irq_off();
     copy32(&INDEX[num], e, 16);
+    setbit(l_due, num, 1);                  /* its entry in the shared library is still to come */
     irq_on(s);
     index_changed(num);
     n_samples++;
@@ -2871,7 +2919,7 @@ static int32_t takeover(u32 seq)
         seen[num >> 5] |= 1u << (num & 31u);
     }
     for (num = 1; num <= SMS_NUM_MAX; num++)
-        if (INDEX[num].kind && INDEX[num].sector < S5 && !((seen[num >> 5] >> (num & 31u)) & 1u))
+        if (INDEX[num].kind && INDEX[num].sector < S4_END && !((seen[num >> 5] >> (num & 31u)) & 1u))
             drop_num(num);
     legacy_seq = seq;
     d_misc |= 1u;
@@ -2904,17 +2952,112 @@ static void overlap(u32 n)
     }
 }
 
+/* our tables written whole, not through the journal, for a place that has none yet: the superblock last, so that a power cut before it starts this again */
+static int32_t tables_first(void)
+{
+    int32_t r;
+    zero32(SECB, 128);
+    r = cardw(SEC_JA, 512, SECB);
+    if (!r)
+        r = cardw(SEC_JB, 512, SECB);
+    if (!r)
+        r = cardw(SEC_MARK, 512, SECB);
+    act_build(SECB);
+    if (!r)
+        r = cardw(SEC_ACT, 512, SECB);
+    jseq = home_due = 0;
+    return r;
+}
+
+static int32_t tables_rest(void)
+{
+    u32 n;
+    int32_t r = cardw(SEC_FOLD, 512u * FOLD_SECS, (const void *)FOLD);
+    if (!r)
+        r = cardw(SEC_LIST, 512u * LIST_SECS, (const void *)LIST);
+    for (n = 0; n < INDEX_SECS && !r; n += 128u)
+        r = cardw(SEC_INDEX + n, 0x10000u, (const void *)&INDEX[8 * n]);
+    super_build(SECB);
+    if (!r)
+        r = cardw(SEC_SUPER, 512, SECB);
+    if (!r)
+        r = cardw(SEC_SUPER + 8u, 512, SECB);
+    if (r)
+        return r;
+    zero32(d_index, 64);
+    zero32(d_list, 3);
+    d_fold = 0;
+    d_misc = 0;
+    return 0;
+}
+
+/* another firmware's samples lie in our tables (0.7.0 did not look, and they did not know of it): what they cover is not ours any more */
+static void tables_clean(void)
+{
+    const u8 *e;
+    u32 k = 0, h, s, b;
+    while ((h = l_hit(S5, S5 + TAB_SECS, &k)) != 0) {
+        e = LX + 64u * (h - 1u);
+        s = le32(e) < S5 ? S5 : le32(e);
+        for (b = l_ends(e); s < b && s < SEC_INDEX + INDEX_SECS; s++)
+            if (s >= SEC_INDEX)
+                zero32(&INDEX[8 * (s - SEC_INDEX)], 128);
+            else if (s >= SEC_LIST && s < SEC_LIST + LIST_SECS)
+                zero32(&LIST[16 * (s - SEC_LIST)], 128);
+            else if (s >= SEC_FOLD && s < SEC_FOLD + FOLD_SECS)
+                zero32(&FOLD[16 * (s - SEC_FOLD)], 128);
+    }
+}
+
+static int32_t tables_place(void)           /* where another firmware's samples lie at 0x888000: up there, or the first free place */
+{
+    u32 u = l_taken(l_top(), l_top() + TAB_SECS) ? units_find(TAB_SECS / UNIT) : (l_top() - DATA5) / UNIT, i;
+    if (u == 0xffffffffu)
+        return -1;
+    for (i = u; i < u + TAB_SECS / UNIT; i++)
+        if (bit(BITS, i)) {                 /* a sample of ours up there: the first free place, then */
+            u = units_find(TAB_SECS / UNIT);
+            if (u == 0xffffffffu)
+                return -1;
+            break;
+        }
+    s5 = DATA5 + UNIT * u;
+    l_foreign(S5, S5 + TAB_SECS);
+    return 0;
+}
+
+static int32_t tables_move(void)            /* from where they lie to there, with the outlines */
+{
+    const u8 *e;
+    u32 old = S5 + 0x1000u, i, k, h, s, b;
+    int32_t r = tables_place();
+    if (!r)
+        r = tables_first();
+    for (i = 0; i < TAB_SECS - 0x1000u && !r; i += 128u) {
+        r = cardr(old + i, 0x10000u, LD_BUF);
+        for (k = 0; (h = l_hit(old + i, old + i + 128u, &k)) != 0; ) {
+            e = LX + 64u * (h - 1u);
+            s = le32(e) < old + i ? old + i : le32(e);
+            for (b = l_ends(e); s < b && s < old + i + 128u; s++)
+                zero32(LD_BUF + 512u * (s - old - i), 128);
+        }
+        if (!r)
+            r = cardw(SEC_EXTRA + i, 0x10000u, LD_BUF);
+    }
+    return r ? r : tables_rest();
+}
+
 /* the library from the +Drive into RAM, at power-on; made new when there is none */
 static int32_t lib_read(void)
 {
-    u32 i, n, seq, sa = 0, sb = 0, max = 0;
+    u32 i, n, seq, sa = 0, sb = 0, max = 0, clash, have, lost = 0;
     int32_t r;
     n_samples = n_folders = 0;
     legacy_seq = 0;
     card_end = CARD_SECTORS < CARD_MAX ? CARD_SECTORS : CARD_MAX;
-    if (card_end < DATA5 + 0x10000u)
+    if (card_end < DATA5 + TOP_RESERVE + 0x10000u)
         return -1;
-    units_n = units_free = (card_end - DATA5) / UNIT;
+    units_n = units_free = (((card_end - TOP_RESERVE) & ~0x7ffu) - DATA5) / UNIT;
     zero32(BITS, units_n / 32u + 1u);
     zero32(INDEX, 16u * SMS_NUMS);
     zero32(FOLD, 8u * SMS_FOLDERS);
@@ -2922,7 +3065,18 @@ static int32_t lib_read(void)
     zero32(VIEW, 4u * SMS_LIST_N);
     zero32(BLOBOF, SMS_NUMS / 2u);
     birth_next = num_next = 1;
-    /* the last transaction, whole in the journal: to its places, in case the power went before they were written */
+    r = l_open();                           /* what the other firmwares have, and where our tables lie among it */
+    if (!r)
+        r = l_tables_at();
+    if (r)
+        return r;
+    clash = !l_tab && !l_strange && l_taken(S5, S5 + TAB_SECS);
+    r = l_sealed_at(S5);
+    if (r && r != 1)
+        return r;
+    have = (u32)r;
+    /* the last transaction, whole in the journal: to its places, in case the power went before they were written. Not where the
+       superblocks are gone: what is left of the journal may be its older half */
     r = cardr(SEC_JA, 512u * (1u + JMAX), JBUF);
     if (!r && sealed(JBUF, 0x4457534au) && get32(JBUF + 8) <= JMAX && get32(JBUF + 12) == crc32(JBUF + 512, 512u * get32(JBUF + 8)))
         sa = get32(JBUF + 4);
@@ -2933,7 +3087,7 @@ static int32_t lib_read(void)
     if (sealed(LD_BUF, 0x4457534au) && get32(LD_BUF + 8) <= JMAX && get32(LD_BUF + 12) == crc32(LD_BUF + 512, 512u * get32(LD_BUF + 8)))
         sb = get32(LD_BUF + 4);
     jseq = sb > sa ? sb : sa;
-    if (jseq) {
+    if (jseq && have && !clash && !l_strange) {
         r = homes(sb > sa ? LD_BUF : JBUF);
         if (r)
             return r;
@@ -2942,10 +3096,26 @@ static int32_t lib_read(void)
     if (r)
         return r;
     i = sealed(LD_BUF, 0x44575335u) ? 0 : sealed(LD_BUF + 4096, 0x44575335u) ? 4096 : 1;
-    if (i != 1) {
-        legacy_seq = get32(LD_BUF + i + 8);
+    if (i == 1 && l_strange)
+        return -1;                          /* no library of ours, and a list we do not know: none is made */
+    if (i == 1) {                           /* a sample of theirs covers both superblocks, or did: each entry of the index still speaks for itself */
+        for (n = 0; n < INDEX_SECS; n += 128u) {
+            r = cardr(SEC_INDEX + n, 0x10000u, (void *)&INDEX[8 * n]);
+            if (r)
+                return r;
+        }
+        tables_clean();
+        for (n = 1; n < SMS_NUMS && !lost; n++)
+            lost = INDEX[n].kind && ent_ok(&INDEX[n]);
+        if (!lost)
+            zero32(INDEX, 16u * SMS_NUMS);
+    }
+    if (i != 1 || lost) {
+        if (!lost)
+            legacy_seq = get32(LD_BUF + i + 8);
         for (n = 1; n <= 64; n++)
-            legacy[n] = (u16)get16(LD_BUF + i + 16 + 2 * (n - 1));
+            legacy[n] = lost ? 0 : (u16)get16(LD_BUF + i + 16 + 2 * (n - 1));
+        d_misc |= lost;                     /* the superblocks again */
         r = cardr(SEC_FOLD, 512u * FOLD_SECS, (void *)FOLD);
         if (!r)
             r = cardr(SEC_LIST, 512u * LIST_SECS, (void *)LIST);
@@ -2955,6 +3125,8 @@ static int32_t lib_read(void)
             r = cardr(SEC_ACT, 512, SECB);
         if (r)
             return r;
+        if (clash)
+            tables_clean();
         act.slot = -2;                      /* no project: the first look at the OS's settles it */
         if (sealed(SECB, 0x44575341u)) {
             act.gen = get32(SECB + 4);
@@ -3002,15 +3174,24 @@ static int32_t lib_read(void)
             }
         }
         birth_next = max + 1u;
+        if (l_strange)
+            l_foreign(DATA5, card_end);     /* nobody knows what is free: what is there plays, nothing new comes */
+        else
+            l_match();
+        if (clash) {
+            r = tables_move();
+            if (r)
+                return r;
+        }
         for (n = 1; n <= 64; n++)               /* 0.6's slots name 0.6's samples: a number that is empty would be given anew */
-            if (legacy[n] && (!num_ok(legacy[n]) || INDEX[legacy[n]].sector >= S5)) {
+            if (legacy[n] && (!num_ok(legacy[n]) || INDEX[legacy[n]].sector >= S4_END)) {
                 legacy[n] = 0;
                 d_misc |= 1u;
             }
         r = cat_read(&seq);
-        /* another sequence: 0.6 ran in between and changed its library. No valid copy, or one that could not be read, says
+        /* a later sequence: 0.6 ran in between and changed its library. No valid copy, or one that could not be read, says
            nothing about it, and ours stays as it is */
-        if (!r && seq && seq != legacy_seq) {
+        if (!r && seq > legacy_seq && !l_strange) {     /* (an older one: a short sample of another firmware lies over the newer copy) */
             r = takeover(seq);
             if (r)
                 return r;
@@ -3019,23 +3200,19 @@ static int32_t lib_read(void)
             if (LIST[n].num && (!num_for(n, LIST[n].num) || !same_sound(LIST[n].num, LIST[n].flags, LIST[n].sum, LIST[n].frames)))
                 LIST[n].num = 0;
         relink_all();
+        r = l_settle();
+        if (r)
+            return r;
         return cardr(SEC_MARK, 512, SECB) ? card_res : 0;
     }
-    /* no library yet: everything is written straight to its place, the superblock last, so that a power cut before it
-       starts this again */
-    zero32(SECB, 128);
-    r = cardw(SEC_JA, 512, SECB);
-    if (!r)
-        r = cardw(SEC_JB, 512, SECB);
-    if (!r)
-        r = cardw(SEC_MARK, 512, SECB);
+    /* no library yet */
+    l_match();
     act.slot = -3;                          /* the project of this day keeps 0.6's 64, whatever its name */
-    act_build(SECB);
+    r = clash ? tables_place() : 0;
     if (!r)
-        r = cardw(SEC_ACT, 512, SECB);
+        r = tables_first();
     if (r)
         return r;
-    jseq = 0;
     r = cat_read(&seq);
     if (r && !seq)
         return r;                           /* not a library without them: the next try */
@@ -3044,21 +3221,11 @@ static int32_t lib_read(void)
         return r;
     list_legacy();
     copy32(LIST, NEWL, 8u * SMS_LIST_N);
-    r = cardw(SEC_FOLD, 512u * FOLD_SECS, (const void *)FOLD);
+    r = tables_rest();
     if (!r)
-        r = cardw(SEC_LIST, 512u * LIST_SECS, (const void *)LIST);
-    for (n = 0; n < INDEX_SECS && !r; n += 128u)
-        r = cardw(SEC_INDEX + n, 0x10000u, (const void *)&INDEX[8 * n]);
-    super_build(SECB);
-    if (!r)
-        r = cardw(SEC_SUPER, 512, SECB);
-    if (!r)
-        r = cardw(SEC_SUPER + 8u, 512, SECB);
+        r = l_settle();
     if (r)
         return r;
-    zero32(d_index, 64);
-    d_fold = 0;
-    d_misc = 0;
     zero32(SECB, 128);                      /* no mark */
     return 0;
 }
@@ -3111,6 +3278,7 @@ static void put_piece(void)
     if (r == 0) {
         put.sum += put.psum;
         put.crc = put.pcrc;
+        put.adl = put.padl;
         put.have = put.off + put.bytes > all ? all : put.off + put.bytes;
         card_res = 0;
     }
@@ -3120,11 +3288,23 @@ static void put_piece(void)
 /* END: the outline first, then the entry that names both */
 static void put_finish(void)
 {
+    u32 s;
     if (extra_write(put.num, put_req + 46) == 0) {
         put_e.sector = DATA5 + UNIT * put.unit;
         ent_put(put.num, &put_e);
         setbit(badsum, put.num, 0);
         relink(put.num);
+        save_failed = commit() != 0;        /* ours first, then its entry in the shared library */
+        if (!save_failed && !l_strange) {
+            s = irq_off();
+            setbit(l_due, put.num, 0);
+            irq_on(s);
+            if (l_enter(put.num, put.adl)) {
+                s = irq_off();
+                setbit(l_due, put.num, 1);
+                irq_on(s);
+            }
+        }
         put.open = 0;
     }
     put.finish = 0;
@@ -3286,7 +3466,9 @@ static void ld_task(void)
             sms.step = ST_IDLE;
         } while (r > 0);
         sms.busy = 0;
-        if (!kicked && ids())
+        for (i = 0; i < 32 && !kicked && !save_failed && l_work(); i++)
+            ;
+        if (i || (!kicked && ids()))
             kick();                         /* to save it */
     }
 }
@@ -3709,6 +3891,7 @@ static u32 change(u32 cmd, u32 n, u32 *num)
         s = irq_off();
         put_name(INDEX[a].name, plain + 2, 24);
         index_changed(a);
+        setbit(l_due, a, 1);                /* its entry in the shared library too */
         irq_on(s);
         for (i = 1; i < SMS_LIST_N; i++)
             if (LIST[i].num == a) {
@@ -3835,7 +4018,7 @@ static u32 put_open(u32 n, u32 *num)
     u = units_find(units);
     if (u == 0xffffffffu)
         return S_ROOM;
-    *num = new_num();
+    *num = l_free ? new_num() : 0;          /* it needs an entry in the shared library as well */
     if (!*num)
         return S_FULL;
     units_mark(u, units, 1);
@@ -3846,6 +4029,7 @@ static u32 put_open(u32 n, u32 *num)
     put.have = 0;
     put.sum = 0;
     put.crc = 0xffffffffu;
+    put.adl = 1;
     put.finish = 0;
     put.open = 1;
     return S_OK;
@@ -3878,6 +4062,7 @@ static u32 put_write(u32 n)
     put.bytes = i;
     put.psum = s;
     put.pcrc = crc_run(put.crc, WBUF, 2u * words);
+    put.padl = adler(put.adl, WBUF, 2u * words);
     put.busy = 1;
     kick();
     return S_OK;
