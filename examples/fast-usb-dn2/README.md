@@ -1,0 +1,108 @@
+# fast-usb-dn2: samples over USB blocks instead of SysEx
+
+**On by itself once it is in the build. On Digiwerk it has run in an emulator only, never on a unit.** Needs the `sample-store` beside it, the one
+with `fastusb.c`.
+
+With this mod the Digitone can show up as USB MIDI plus one USB channel for raw data. The Sample Library page then sends a
+sample's frames over that with WebUSB instead of in SysEx messages. It does so by itself. Without WebUSB (Safari, Firefox),
+without this mod and after any error it sends SysEx, without a question. How much faster it is on Digiwerk has not been measured;
+the same USB code brings samples in at 5 to 7 MB a second on another firmware for the Digitone II, against 0.16 as SysEx.
+
+**Why it is on by itself.** Nobody has to know about it or find a setting, and it never stands in the way: any refusal or error
+means SysEx, as before. What it costs is the moment without MIDI below, and that is the reason to leave the mod out.
+
+**One click, once a browser.** A browser gives a page a USB device only after the user has clicked and chosen it. So the page has
+a button, "Allow fast USB": the Digitone leaves the USB for a moment, the browser's window opens, choose the Digitone and press
+Connect there. Until then samples go by SysEx. After that the button is gone and nothing is asked again.
+
+**The first sample takes the Digitone off the USB and back.** That is a moment without its MIDI ports, for every program that uses
+them, a DAW too; some have to open the port again. It happens again when the Digitone goes back to its own mode. While USB audio or
+Overbridge streams the switch is refused, and samples go by SysEx.
+
+## What it does
+
+1. Before the first sample the page asks for the fast mode (SysEx message 44). The Digitone leaves the USB for a
+   moment and comes back with it.
+2. PUT opens the sample, as always. Message 45 says that its frames come over the channel.
+3. They come in blocks of 64 KiB, each with a header and two sums. The mod checks them and hands each block to
+   `sample-store`'s loader, which writes it as it writes a WRITE's piece.
+4. END, as always: count, sum and CRC, then the entry, the journal and the shared library.
+
+When something goes wrong (cable, page closed, a damaged block, a card error) the sample stays open with the blocks that are
+whole, and the page goes on from there with WRITE. It then stays with SysEx until the Digitone is connected again.
+
+The mode in USB CONFIG is never changed. The Digitone goes back to it when nothing has been sent for
+20 seconds, when the page is closed, when the cable is pulled, when a mode is chosen by hand, at power-off, and three minutes after
+the last time somebody asked for the mode's state (message 44, READ). The page asks once a minute from the switch there to the
+switch back, also while it sends by SysEx and while the browser's window is open. WRITE and STATUS do not count.
+
+**If the USB controller does not let go of the channel** after a transfer that broke off (nobody has seen that yet), the mod stops
+waiting after a millisecond and takes no more blocks. MIDI and samples by SysEx go on. It then stays in the fast mode, because the
+OS's own way out of a mode waits for the controller without a limit. Switch the Digitone off and on. Pulling the cable may do too,
+but the OS takes that same way out then.
+
+When the button has to be pressed a second time ("Choose the Digitone") and nobody does for two minutes, it goes back too.
+
+Two pages at once: only the page that switched the Digitone sends it back. The other one uses the mode while it is there; when the
+first has the channel open, it sends by SysEx.
+
+## In the build, and leaving it out
+
+This folder in the list of mods is all it takes (dn2-cfw: `scripts/fu_build.py` makes the mods, `FU01` in `scripts/pack_build.py` is 0.7.2 with it).
+
+To leave it out, take this one mod off the list. Nothing else changes: `sample-store` imports its names weakly, answers messages
+44 and 45 as it answers any message it does not know, and does what it did before. It keeps 1.6 KB of code that then never runs.
+
+The five files in `kit/` are copies from Multitone's firmware kit (`kit/csrc/mtusb` at commit 3fa1a3f), not changed. Nothing else of Multitone is needed, and nothing of Multitone has to be on
+the Digitone.
+
+## What it takes
+
+| | |
+|---|---|
+| Code | 6.1 KB here, 1.6 KB more in `sample-store` |
+| RAM | 0.5 KB, and 140 KB of buffers at 0x47120000 to 0x47143000. **Keep that range free**: it is in `sample-store`'s region, and nothing else may be put there |
+| Unpacking gap | 7,633 bytes left with all mods of 0.7.2 and this one; 10,373 in 0.7.2 itself. `elekloader.patch` prints it ("min gap") |
+| The OS's receive buffer | 100,281 bytes left; 105,230 in 0.7.2 itself |
+| OS | four places in the USB code (`mod.json`), `ev_tick`, one task made at the first transfer |
+
+## What to try on a unit
+
+1. "Allow fast USB" in Chrome, on a Mac and on Windows: the browser's window lists the Digitone, and after a restart of the browser
+   nothing is asked again. The switch there and back: MIDI works before, during and after.
+2. A short and a long sample over the channel; play both; the page's reading back says they are right.
+3. Pull the cable in the middle of a long sample; connect again; the page goes on or starts over.
+4. Close the page in the middle; after three minutes at most the Digitone is in its own USB mode again.
+5. Turn knobs and play the sequencer while a long sample comes: no late notes, no stuck screen.
+6. USB audio or Overbridge running: no switch, and samples go by SysEx.
+
+## The brick checker
+
+`tools/brickcheck` refuses a build with this mod: check 7 finds the word 0x04020002, which looks like a command for the flash chip's bus. Here it is
+data: four bytes in the middle of the USB interface's descriptor (`OURS` in `kit/usbxfer.c`: interface number 2, no alternate, two endpoints). The other checks do not mind it.
+
+## Not known yet
+
+- Everything the emulator has no USB controller for: the endpoint, its stall and how the browser clears it, the caches, timing.
+- Its speed on Digiwerk, and what it costs while the sequencer runs.
+- The USB ID, 0x1935:0x5758, is the kit's prototype. It has Elektron's vendor number and should change before a release.
+  A free one, 0x1209:0x5758, is requested from pid.codes (their pull request 1523). Once it is granted, `XF_VID` in the kit's
+  `usbxfer.c` and `IDS` in the page's `drivefast.js` change together, and every browser asks once more.
+- Reading samples back over the channel is not there.
+
+## What is tested, and what is not
+
+Tested, all of it in an emulator or in Node (dn2-cfw):
+
+- `scripts/fu_build.py`, then `scripts/fast_unit.py`: the mod's real code with `sample-store`'s. The switch and its lease, whole
+  samples, damaged blocks, a cable pulled after every step, the +Drive refusing, a controller that does not let go, a power cut, and a build without the mod.
+- `tools/patcher/web/test_drivefast.mjs`: the page against a stand-in for the Digitone. There and back, every way to fail, the button,
+  two pages at once.
+- `tools/patcher/web/test_drivefast_unit.mjs`: the page's code against the mod's.
+
+Not tested: everything under "Not known yet", a real browser with a real Digitone, and the sound engine playing meanwhile.
+
+## Whose it is
+
+These files are GPL-2.0-or-later. The USB code is from [Multitone](https://github.com/w0ts/multitone), `kit/csrc/mtusb`, used
+under its MIT option (`kit/LICENSE.kit`). Questions: an issue there, or w0ts.
