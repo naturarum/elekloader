@@ -1,0 +1,16 @@
+{
+ "id": "guest-ok",
+ "version": "0.1",
+ "title": "Started from a Multitone slot: say that the build runs",
+ "category": "Examples",
+ "license": "GPL-2.0-or-later",
+ "author": "naturarum",
+ "description": "For Digiwerk's builds. Multitone goes back to Elektron's OS after two starts of a slot that never reported. This reports once, after half a minute in which the screen and the sound engine ran: one sector in Multitone's own part of the +Drive (0x4D8000), and only when the build was started from a slot. A flashed build writes nothing. After w0ts/multitone's kit (MIT, LICENSE.kit).",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": ["os.s", "guest.c"],
+ "sites": [],
+ "subscribe": [{"event": "ev_tick", "fn": "gok_tick", "order": 96}],
+ "exports": ["gok_state", "gok_waits"],
+ "requires": ["core"]
+}

@@ -1,0 +1,15 @@
+{
+ "id": "build-name",
+ "version": "0.1",
+ "title": "The build's own name, where the header says 1.12",
+ "category": "Examples",
+ "license": "GPL-2.0-or-later",
+ "author": "naturarum",
+ "description": "Two short texts for other mods: dw_build, the build's four characters, and dw_release, its release. For builds whose container says 1.12 in its version field, as Multitone's slots want it. Written for each build by dn2-cfw's scripts/pack_build.py (defsym: the characters as numbers).",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": ["name.s"],
+ "defsym": {"NAME0": "0x0", "REL0": "0x0", "REL1": "0x0"},
+ "exports": ["dw_build", "dw_release"],
+ "requires": ["core"]
+}

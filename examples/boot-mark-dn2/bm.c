@@ -20,9 +20,11 @@
  * y = 0 is the bottom row, so the picture's row r goes to y = 63 - r. 0.1/0.2 put the DIGIWERK mark into the tunnel
  * (its logo blit, 0x400d3ac4); that site is gone: the tunnel draws Elektron's logo into its own source, unseen.
  *
- * The build's name: the main OS caches the container's first 0x20 bytes at 0x4463fc2c (the getter 0x40134850; the
- * flag 0x4463fc28 is 1 once it holds an ELE3 header), +0x14..+0x17 the version field, which a Digiwerk build sets to
- * its name. Read only if the flag is 1 (never fetched from flash here); a character outside the font is a space.
+ * The build's name and release: build-name's two texts (0.8), for a build whose container says 1.12 as Elektron's does. Without
+ * that mod, or with its texts empty, as before: BM_RELEASE, and the container's version field, which a Digiwerk build up to 0.7.1 set to
+ * its name. The main OS caches the container's first 0x20 bytes at 0x4463fc2c (the getter 0x40134850; the
+ * flag 0x4463fc28 is 1 once it holds an ELE3 header), +0x14..+0x17 the version field.
+ * Read only if the flag is 1 (never fetched from flash here); a character outside the font is a space.
  *
  * bm_art.h is written by dn2-cfw's scripts/bm1_make_boot.py (our own pixel letters and 3 x 5 font). For dn2-cfw.
  */
@@ -35,6 +37,8 @@ typedef signed char s8;
 #define TUNNEL ((void (*)(int, int, void *))0x400d39ea)
 #define HDR_FLAG (*(volatile long *)0x4463fc28)
 #define HDR ((const volatile u8 *)0x4463fc2c)
+
+extern const char dw_build[], dw_release[];     /* build-name's; weak (mod.json): a zero word without it */
 
 #include "bm_art.h"
 
@@ -54,7 +58,7 @@ void bm_intro(int frame, int frames, void *panel)
 {
     char text[16];
     int n = 0, i, j, r, x, x0, bar, cut;
-    const char *rel = BM_RELEASE;
+    const char *rel = dw_release[0] ? dw_release : BM_RELEASE;
 
     TUNNEL(frame, frames, panel);       /* the stock intro's work and timing; its picture is drawn over */
     FILL(panel, 0, 1);
@@ -67,14 +71,14 @@ void bm_intro(int frame, int frames, void *panel)
             if ((bm_mark[16 * r + (x >> 3)] >> (7 - (x & 7))) & 1)
                 SET_PIXEL(panel, x, 63 - r, 1);
 
-    /* the version line: the release, then the build's name if the header cache holds one */
+    /* the version line: the release, then the build's name if there is one */
     while (*rel && n < 8)
         text[n++] = *rel++;
-    if (HDR_FLAG == 1) {
+    if (dw_build[0] || HDR_FLAG == 1) {
         text[n++] = ' ';
         text[n++] = ' ';
         for (i = 0; i < 4; i++)
-            text[n++] = (char)HDR[0x14 + i];
+            text[n++] = dw_build[0] ? dw_build[i] : (char)HDR[0x14 + i];
     }
     x0 = (128 - (4 * n - 1)) / 2;
     for (i = 0; i < n; i++) {

@@ -61,7 +61,12 @@ evidence; tests/test_digitone2.py checks each fact against the stock file.
   The linker's DDR (`ddr`, for core-dn2 and every format-2 mod's .run,
   tables and .bss) is the top megabyte of it, 0x47E00000-0x47F00000; areas
   keep the rest (0x46800000-0x47E00000) for regions mods claim, so a region
-  can never overlap the linker's. .fast code goes to the SRAM tail; core-dn2
+  can never overlap the linker's. With ELEKLOADER_DN2_WINDOW=low in the
+  environment both end below 0x47800000 instead: the linker's megabyte is
+  0x47700000-0x47800000, regions lie in 0x46800000-0x47700000. Multitone
+  (github.com/w0ts/multitone), which starts firmwares from the +Drive, keeps
+  0x47800000-0x47F10000 for itself: a build that is to run from one of its
+  slots is linked low. .fast code goes to the SRAM tail; core-dn2
   declares its copy table, core_fast, and copies it on the first ev_tick
   (mods/core/fast.s), after the reset has zeroed that tail.
 - The core (mods/core-dn2): the Digitakt II core's sites, found again by
@@ -72,7 +77,12 @@ evidence; tests/test_digitone2.py checks each fact against the stock file.
   every normal boot, and the STARTUP menu needs the panel), the SPI NOR
   driver, and the in-OS upgrade writer, which has no length clamp.
 """
+import os
+
 from . import Device, Release
+
+WINDOWS = {'top': 0x47E00000, 'low': 0x47700000}     # where the linker's megabyte starts (above)
+WINDOW = WINDOWS[os.environ.get('ELEKLOADER_DN2_WINDOW') or 'top']
 
 DEVICE = Device(
     key='digitone-mk2',
@@ -108,10 +118,10 @@ DEVICE = Device(
                                  'from 0x80000, no length clamp)'),
     ),
     areas={
-        'ddr': (0x46800000, 0x47E00000),          # above the DMA buffers; the top MB is core's
+        'ddr': (0x46800000, WINDOW),              # above the DMA buffers; the megabyte after it is core's
         'sram-tail': (0x8000F980, 0x80010000),    # the SRAM's zeroed tail
     },
-    ddr=(0x47E00000, 0x47F00000),                 # core-dn2's .run, tables and .bss (linker)
+    ddr=(WINDOW, WINDOW + 0x100000),              # core-dn2's .run, tables and .bss (linker)
     sram_code=(0x8000F980, 0x80010000),           # .fast code, copied by core-dn2 (fast.s)
     fast_table='core_fast',
     recovery=('hold FUNC while powering on for the STARTUP menu, press TRIG 4 (OS UPGRADE), '

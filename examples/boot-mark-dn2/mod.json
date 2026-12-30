@@ -1,6 +1,6 @@
 {
  "id": "boot-mark",
- "version": "0.7",
+ "version": "0.8",
  "title": "Digiwerk's own start-up animation: scan and wave",
  "category": "Examples",
  "license": "GPL-2.0-or-later",
@@ -25,6 +25,10 @@
    "intro"
   ]
  },
+ "weak": [
+  "dw_build",
+  "dw_release"
+ ],
  "requires": [
   "core"
  ]
