@@ -2,7 +2,7 @@
 
 [Multitone](https://github.com/w0ts/multitone) keeps several firmwares on one Digitone II and starts the one you pick.
 0.7.2 already runs from one of its slots and reports a good start (`guest-ok-dn2`). This mod adds what is missing: the
-build says what it is, and Multitone's page can talk to it while it runs.
+build says what it is, Multitone's page can talk to it while it runs, and a project of another firmware does not open unasked.
 
 **On a Digitone II** (1 January 2027) a test build of 0.7.2 with this mod and fast USB started from a slot of Multitone 1.3.0 and was restarted over USB 72 times.
 The USB came back every time. Everything else below has run in an emulator only.
@@ -18,9 +18,24 @@ The USB came back every time. Everything else below has run in an emulator only.
 - A restart waits for a SAVE that is under way, and for the save the OS makes by itself some time later. After 5 seconds of that the request is
   dropped: ask again.
 
-**What it writes to the +Drive**, each only when the page asks: Multitone's record of the picked slot (0x4D8000), a log of
+- Asks before a project of another firmware opens (`project.c`; the code and the texts are the kit's):
+  - A LOAD from a slot: "MADE WITH WISHES 2.2 / OPEN READ-ONLY? Y/N". NO, or a window that closes without an answer, opens nothing and writes nothing. YES opens it, and that slot is
+    write-protected until the next power-off: SAVE is refused, SAVE AS to another slot works.
+  - The working project at power-on: it is held and the OS starts with an empty one. "LOAD A PROJECT / START NEW (DROPS IT)" decides. Until then the
+    power-off write is off. The OS itself writes its empty project into its temp area (0x50000).
+- Stamps the projects saved here, so that the other firmwares ask too.
+
+**Why.** Saved by Digiwerk, a project of Wishes loses its machines above 6 (they become 0), 14 bytes of every sound and what Wishes keeps in the
+kits' bytes 0x28B0 to 0x29FF, where Digiwerk has its slots. So such a project opens read-only.
+
+**What it writes to the +Drive.** By itself: the stamps, one sector for the working project, one for each project slot and one for the OS's temporary project (0x4D8001 to 0x4D8082), with
+or without Multitone on the unit. The projects are written by the OS's own code, as before. Only when the page asks: Multitone's record of the picked slot (0x4D8000), a log of
 installs and removals (0x4D80E0), a request to erase (0x4D80F0; Multitone carries it out at the next power-on, not this mod, and nobody is asked on the device), the slots with their
 notes (0x4DC000 to 0x5D7FFF), the OS's bitmap of what is write-protected (0x800, by the OS's own code), and before a restart the working project.
+
+**What the question does not catch:** a project without a stamp, one whose stamp or first sector cannot be read in four tries, a SAVE AS onto another
+firmware's slot, and a single sound or kit. An old stamp can make it ask about your own
+working project (the stamp names the place, not the project).
 
 Flashed, without Multitone, it answers the page too, and restarts at once.
 

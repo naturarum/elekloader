@@ -27,3 +27,28 @@ mt_sp_cmd:
 	movea.l 24+8*11(%a0),%a0        | the entry's fn
 	jmp (%a0)
 1:	rts
+
+| Another firmware's project (project.c). The working project at power-on: 0x400cf0f8, right after the card is up (sample-store's
+| site) and before the OS tests the start-up menu's flags and reads the project (0x400cf102). The replay sets the flags.
+	.globl mt_h_boot
+mt_h_boot:
+	jsr mt112_boot
+	moveq #64,%d0
+	and.l 0x40287a60,%d0
+	rts
+
+| the OS's project switches, counted when they have succeeded: 0x40042ed2 a LOAD, 0x40042af0 a NEW (d0 is dead after both)
+	.globl mt_h_loaded
+mt_h_loaded:
+	move.l %d5,-(%sp)
+	move.l %d3,-(%sp)
+	jsr 0x4003eb62
+	addq.l #1,mt_pj_switches
+	jmp 0x40042eda
+	.globl mt_h_new
+mt_h_new:
+	move.l 12(%fp),(%sp)
+	move.l %a2,-(%sp)
+	jsr 0x4003eb62
+	addq.l #1,mt_pj_switches
+	jmp 0x40042afa

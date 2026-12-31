@@ -19,9 +19,10 @@ d = I.Descriptor(
     types_run=frozenset(range(7)),
     opens=(I.Opens("naturarum", "Digiwerk", 0, I.pack_version(VERSION)),
            I.Opens("Elektron", "DN2", 0, I.pack_version("1.12"))),
-    # what a build writes beside the OS's own store: guest-ok and the receiver Multitone's root and slots; sample-store the shared library
+    # what a build writes beside the OS's own store: guest-ok and the receiver Multitone's root and slots; this mod the stamps of saved projects (MTWS); sample-store the shared library
     # (DN2L, DN2X, DN2F), where its samples and its tables have entries like everybody's
-    ranges=(R(0x4D8000, 0x4D8000, "", "", "MTRO"), R(0x4DC000, 0x5D7FFF, "", "", "MTSL"), R(0x6F0000, 0x6F0700, "", "", "DN2X"),
+    ranges=(R(0x4D8000, 0x4D8000, "", "", "MTRO"), R(0x4DC000, 0x5D7FFF, "", "", "MTSL"), R(0x4D8001, 0x4D8082, "", "", "MTWS"),
+            R(0x6F0000, 0x6F0700, "", "", "DN2X"),
             R(0x6FF800, 0x6FF80E, "", "", "DN2F"), R(0x700000, -1, "", "CEIL", "DN2L")))
 blob = d.pack()
 assert I.parse(blob) == d

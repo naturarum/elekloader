@@ -8,11 +8,20 @@
  * and takes no place in the OS image */
 #define section(name) unused
 
-/* used from outside this unit, so kept: by hooks.s and mod.json */
+/* used from outside this unit, so kept: by hooks.s, the kit's boot112.S and slotchk112.S, and mod.json, */
 #define USED __attribute__((externally_visible))
 extern int mt_rx(const uint8_t *msg, uint32_t len, uint32_t source) USED;
 extern const struct mt_sv_head *mt_sv(mt_u32 f) USED;
 extern void mt_tick(void) USED;
+extern void mt_pj_tick(void *screen) USED;
+extern void mt112_boot(void) USED;
+extern void mt112_slot_written(mt_u32 slot, mt_u32 ok) USED;
+extern mt_u32 mt_slotchk_load(const mt_u32 *args) USED;
+extern volatile mt_u32 mt112_armed USED, mt112_mram_d0 USED, mt112_mram_held USED, mt112_next_held USED;
+extern mt_u32 mt_pj_switches USED, mt_ro_bits[] USED, mt_ro_refusals USED;
+/* and by dn2-cfw's scripts/foreign_project_unit.py */
+extern volatile mt_u32 mt112_state USED, mt112_asked USED;
+extern mt_u32 mt_sc_asks USED;
 
 /* the report of a good start is guest-ok's (../guest-ok-dn2/guest.c). INFO shows how it went: its codes are the kit's, 1 to 6 */
 #define mtg_state gok_state
@@ -27,12 +36,37 @@ extern volatile uint32_t gok_waits;
 #undef MT_READ
 #undef MT_WRITE
 #include "multitone/kit/csrc/multitone/wstore.c"
+/* the rule for shared projects: records, stamps, the two checks. Names that several of these files have get another one */
+#include "multitone/kit/csrc/mtdata/record.c"
+#define be16 stamp_be16
+#define be32 stamp_be32
+#define put16 stamp_put16
+#define put32 stamp_put32
 #include "multitone/kit/csrc/mtdata/stamp.c"
-#define be32 boot_be32                      /* both files have one */
+#undef be32
+#define be32 boot_be32
 #include "multitone/kit/csrc/mtdata/boot.c"
 #undef be32
+#define be32 slotchk_be32
+#include "multitone/kit/csrc/mtdata/slotchk.c"
 /* the check of the services in Multitone's own memory (not started by Multitone: every answer is "nothing") */
 #include "multitone/kit/csrc/mtdata/svstub.c"
+
+/* another firmware's project: what the kit asks of this one, and its two questions on the screen of OS 1.12 */
+#define drive_ok boot112_drive_ok
+#include "project.c"
+#undef Q_BLOCK_VT
+#undef Q_BYTES
+#define rd slotchk_rd
+#define ram_ok slotchk_ram_ok
+#define answer slotchk_answer
+#define manage slotchk_manage
+#define ask slotchk_ask
+#include "multitone/kit/csrc/mtdata/slotchk112.c"
+#undef rd
+#undef ram_ok
+#define ram_ok quest_ram_ok
+#include "multitone/kit/csrc/multitone/s1quest.c"
 
 /* what guestrx.c asks. Digiwerk has no erase of its own data: nothing is ever held */
 int smp_er_lock = 0, smp_er_req = 0, smp_er_mode = 0, smp_er_state = 0;
