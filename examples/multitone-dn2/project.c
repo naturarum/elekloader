@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * multitone-dn2, part of member.c: another firmware's project. The kit's checks (boot112.c: the working project at power-on; slotchk112.c: a LOAD
- * from a slot) and its stamps on what is saved here; this file is what they ask of the firmware. */
+ * multitone-dn2, part of member.c: another firmware's project. The kit's checks (boot112.c: the working project at power-on;
+ * slotchk112.c: a LOAD from a slot; roboot.c: a slot opened read-only is so again after a power-off) and its stamps on what is saved
+ * here; this file is what they ask of the firmware. */
 #define MT112_DMA mt_pj_sector
 static unsigned char mt_pj_sector[512] __attribute__((aligned(16)));
 #include "multitone/kit/csrc/mtdata/boot112.c"
@@ -38,9 +39,11 @@ void mt112_uses(struct mt_uses *u)
 
 extern int mt1_quest_poll(void *screen, int dirty);     /* s1quest.c: the question on a quiet main page */
 extern void mt_slotchk_poll(void);
+extern void mt_ro_boot_poll(void);
 
 void mt_pj_tick(void *screen)
 {
+    mt_ro_boot_poll();                                  /* first: before anything of this pass could save */
     mt1_quest_poll(screen, ((u8 *)screen)[0x20]);
     mt_slotchk_poll();
 }

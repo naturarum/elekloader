@@ -5,7 +5,8 @@
 build says what it is, Multitone's page can talk to it while it runs, and a project of another firmware does not open unasked.
 
 **On a Digitone II** (1 January 2027) a test build of 0.7.2 with this mod and fast USB started from a slot of Multitone 1.3.0 and was restarted over USB 72 times.
-The USB came back every time. Everything else below has run in an emulator only.
+The USB came back every time. On 2 January 2027 a later test build met a project that Wishes had saved: both questions came, it opened read-only, and SAVE onto it
+was refused, also after a restart. Everything else below has run in an emulator only.
 
 ## What it does
 
@@ -20,7 +21,7 @@ The USB came back every time. Everything else below has run in an emulator only.
 
 - Asks before a project of another firmware opens (`project.c`; the code and the texts are the kit's):
   - A LOAD from a slot: "MADE WITH WISHES 2.2 / OPEN READ-ONLY? Y/N". NO, or a window that closes without an answer, opens nothing and writes nothing. YES opens it, and that slot is
-    write-protected until the next power-off: SAVE is refused, SAVE AS to another slot works.
+    write-protected, after a power-off too: SAVE is refused, SAVE AS to another slot works.
   - The working project at power-on: it is held and the OS starts with an empty one. "LOAD A PROJECT / START NEW (DROPS IT)" decides. Until then the
     power-off write is off. The OS itself writes its empty project into its temp area (0x50000).
 - Stamps the projects saved here, so that the other firmwares ask too.
@@ -34,7 +35,7 @@ installs and removals (0x4D80E0), a request to erase (0x4D80F0; Multitone carrie
 notes (0x4DC000 to 0x5D7FFF), the OS's bitmap of what is write-protected (0x800, by the OS's own code), and before a restart the working project.
 
 **What the question does not catch:** a project without a stamp, one whose stamp or first sector cannot be read in four tries, a SAVE AS onto another
-firmware's slot, and a single sound or kit. An old stamp can make it ask about your own
+firmware's slot, and a single sound or kit. After a power-off only the slot of the working project is read-only again. An old stamp can make it ask about your own
 working project (the stamp names the place, not the project).
 
 Flashed, without Multitone, it answers the page too, and restarts at once.

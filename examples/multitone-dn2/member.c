@@ -64,6 +64,9 @@ extern volatile uint32_t gok_waits;
 #define ask slotchk_ask
 #include "multitone/kit/csrc/mtdata/slotchk112.c"
 #undef rd
+/* a slot opened read-only stays so over a power-off */
+#undef FRAMES
+#include "multitone/kit/csrc/mtdata/roboot.c"
 #undef ram_ok
 #define ram_ok quest_ram_ok
 #include "multitone/kit/csrc/multitone/s1quest.c"
