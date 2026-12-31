@@ -792,9 +792,10 @@ static void act_build(volatile u8 *b)
     seal(b);
 }
 
+#define L_LOCKED (-20)                      /* the +Drive's last result (STATUS) while l_strange: the page says what helps */
 static int32_t cardw(u32 sector, u32 bytes, const void *buf)
 {
-    int32_t r = l_strange ? -1 : fw_card_write(sector, bytes, buf);
+    int32_t r = l_strange ? L_LOCKED : fw_card_write(sector, bytes, buf);
     if (r)
         card_res = r;
     return r;
@@ -3054,6 +3055,19 @@ static int32_t tables_move(void)            /* from where they lie to there, wit
     return r ? r : tables_rest();
 }
 
+/* the last transaction's entries, which may not have reached their places, into RAM alone: nothing may be written yet */
+static int32_t journal_seen(u32 b)
+{
+    u32 i, s;
+    int32_t r = cardr(b ? SEC_JB : SEC_JA, 512u * (1u + JMAX), JBUF);
+    for (i = 0; !r && jseq && i < get32(JBUF + 8); i++) {
+        s = get32(JBUF + 16 + 4 * i);
+        if (s >= SEC_INDEX && s < SEC_INDEX + INDEX_SECS)
+            copy32(&INDEX[8 * (s - SEC_INDEX)], JBUF + 512u * (1u + i), 128);
+    }
+    return r;
+}
+
 /* the library from the +Drive into RAM, at power-on; made new when there is none */
 static int32_t lib_read(void)
 {
@@ -3082,6 +3096,8 @@ static int32_t lib_read(void)
     if (r && r != 1)
         return r;
     have = (u32)r;
+    if (l_lost == 1 && (clash || !have))
+        l_lock();                           /* theirs are among them, or our tables cannot say */
     /* the last transaction, whole in the journal: to its places, in case the power went before they were written. Not where the
        superblocks are gone: what is left of the journal may be its older half */
     r = cardr(SEC_JA, 512u * (1u + JMAX), JBUF);
@@ -3094,7 +3110,7 @@ static int32_t lib_read(void)
     if (sealed(LD_BUF, 0x4457534au) && get32(LD_BUF + 8) <= JMAX && get32(LD_BUF + 12) == crc32(LD_BUF + 512, 512u * get32(LD_BUF + 8)))
         sb = get32(LD_BUF + 4);
     jseq = sb > sa ? sb : sa;
-    if (jseq && have && !clash && !l_strange) {
+    if (jseq && have && !clash && !l_strange && l_lost != 1) {
         r = homes(sb > sa ? LD_BUF : JBUF);
         if (r)
             return r;
@@ -3103,8 +3119,10 @@ static int32_t lib_read(void)
     if (r)
         return r;
     i = sealed(LD_BUF, 0x44575335u) ? 0 : sealed(LD_BUF + 4096, 0x44575335u) ? 4096 : 1;
+    if (i == 1 && l_lost == 1)
+        l_lock();
     if (i == 1 && l_strange)
-        return -1;                          /* no library of ours, and a list we do not know: none is made */
+        return L_LOCKED;                          /* no library of ours, and a list we do not know: none is made */
     if (i == 1) {                           /* a sample of theirs covers both superblocks, or did: each entry of the index still speaks for itself */
         for (n = 0; n < INDEX_SECS; n += 128u) {
             r = cardr(SEC_INDEX + n, 0x10000u, (void *)&INDEX[8 * n]);
@@ -3128,6 +3146,8 @@ static int32_t lib_read(void)
             r = cardr(SEC_LIST, 512u * LIST_SECS, (void *)LIST);
         for (n = 0; n < INDEX_SECS && !r; n += 128u)
             r = cardr(SEC_INDEX + n, 0x10000u, (void *)&INDEX[8 * n]);
+        if (!r && l_lost == 1)
+            r = journal_seen(sb > sa);
         if (!r)
             r = cardr(SEC_ACT, 512, SECB);
         if (r)
@@ -3185,7 +3205,18 @@ static int32_t lib_read(void)
             l_foreign(DATA5, card_end);     /* nobody knows what is free: what is there plays, nothing new comes */
         else
             l_match();
-        if (clash) {
+        if (l_lost == 1) {
+            if (l_alone()) {                /* the superblock again, and from the start, the journal's transaction this time too */
+                r = l_head(L_SUPER, L_MAGIC, 1, L_LOW, L_SALT);
+                if (r)
+                    return r;               /* not written: ld_task's next try does the same */
+                l_lost = 2;
+                return lib_read();
+            }
+            l_lock();
+            l_foreign(DATA5, card_end);
+        }
+        if (clash && !l_strange) {
             r = tables_move();
             if (r)
                 return r;
@@ -3420,7 +3451,7 @@ static void ld_task(void)
         card_res = r;
         sms.card = 1;
     } else {
-        card_res = 0;
+        card_res = l_strange ? L_LOCKED : 0;
         marked = get32(SECB) == 0x4457534du ? get32(SECB + 4) : 0;
         tries = marked;
         sms.held = marked >= 2;             /* two power-ons whose load did not end: wait to be asked */

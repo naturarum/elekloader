@@ -23,6 +23,7 @@
 static const char l_tab_name[36] = "DIGIWERK LIBRARY - DO NOT DELETE";
 static const char l_folders[2][32] = { "DIGIWERK", "DIGIWERK MULTI" };
 static u32 l_have, l_ext, l_tab;            /* their library is there; entries past 2,047 too; the entry of our tables + 1 */
+static u32 l_lost;                          /* entries that count, but no superblock: 1 to be looked at, 2 it was written again at this power-on */
 static u32 l_used[L_N / 32u];               /* the entries that count */
 static volatile u32 l_free;                 /* how many do not */
 static u32 sealed(const u8 *b, u32 magic);
@@ -110,6 +111,7 @@ static int32_t l_make(void)
     if (!r)
         r = l_head(L_SUPER, L_MAGIC, 1, L_LOW, L_SALT);
     l_have = r == 0;
+    l_ext = 0;
     return r;
 }
 
@@ -326,9 +328,26 @@ static int32_t l_drops(void)
 }
 
 /* --- at power-on --- */
+static void l_lock(void)                    /* a list we do not know: cardw refuses everything from here on */
+{
+    l_strange = 1;
+    l_have = l_tab = 0;
+    zero32(LOF, SMS_NUMS / 2u);
+    zero32(l_used, L_N / 32u);
+}
+
+/* the superblock is gone, and l_match has been through the entries: whether every one of them is ours or our tables' */
+static u32 l_alone(void)
+{
+    u32 num, n = l_tab != 0;
+    for (num = 1; num <= SMS_NUM_MAX; num++)
+        n += LOF[num] != 0;
+    return n == L_N - l_free;
+}
+
 static int32_t l_open(void)
 {
-    u32 i, k, blank = 1;
+    u32 i, k;
     int32_t r, h, x;
     l_have = l_ext = l_tab = l_del_due = l_strange = 0;
     zero32(LOF, SMS_NUMS / 2u);
@@ -343,17 +362,10 @@ static int32_t l_open(void)
     if (r)
         return r;
     h = l_head_ok(SECB, L_MAGIC, L_LOW, L_SALT);
-    for (i = 4; i < 512; i++)
-        if (SECB[i] != SECB[0])
-            blank = 0;
-    if ((SECB[0] && SECB[0] != 0xffu) || get32(SECB) != (SECB[0] ? 0xffffffffu : 0))
-        blank = 0;
     if (h < 0 || (!h && get16(SECB) == 0x444eu)) {      /* 'DN': a later one of theirs, or a damaged one */
         l_strange = 1;
         return 0;
     }
-    if (blank)
-        return 0;                           /* none: l_settle makes it */
     for (i = 0; i < L_LOW / 8u && !r; i += 128u)
         r = cardr(L_INDEX + i, 0x10000u, LX + 512u * i);
     if (!r)
@@ -362,8 +374,8 @@ static int32_t l_open(void)
         r = cardr(L_XHEAD, 512, SECB);
     if (r)
         return r;
-    x = h ? l_head_ok(SECB, L_XMAGIC, L_N, L_XSALT) : 0;
-    for (i = 0; i < (L_N - L_LOW) / 8u && x > 0 && !r; i += 128u)
+    x = l_head_ok(SECB, L_XMAGIC, L_N, L_XSALT);
+    for (i = 0; i < (L_N - L_LOW) / 8u && (x > 0 || (x && !h)) && !r; i += 128u)
         r = cardr(L_XINDEX + i, 0x10000u, LX + 64u * L_LOW + 512u * i);
     if (r)
         return r;
@@ -374,12 +386,21 @@ static int32_t l_open(void)
             setbit(l_used, k, 1);
             l_free--;
         }
-    if (x < 0 || (!h && l_free < L_N)) {    /* a second part we do not know; entries, but another head */
-        l_strange = 1;
-        l_have = 0;
-        zero32(l_used, L_N / 32u);
+    for (i = 0; i < 8 && LF[i] == (u8)"INCOMING"[i]; i++)
+        ;                                   /* 8: their first folder is there */
+    if ((x < 0 && (h || i == 8 || l_free < L_N)) || (!h && l_free < L_N && l_lost == 2u)) {
+        l_lock();                           /* a second part we do not know; a superblock that does not stay */
+        return 0;
     }
-    return 0;
+    if (!h && l_free < L_N)
+        l_lost = 1;                         /* entries, but another head, or a blank one: lib_read looks whose they are */
+    else if (l_lost == 1u)
+        l_lost = 0;                         /* an earlier try's */
+    if (!h && l_free == L_N && i == 8) {    /* no entry, but their first folder: theirs, still empty, and the folders stay */
+        r = l_head(L_SUPER, L_MAGIC, 1, L_LOW, L_SALT);
+        l_have = r == 0;
+    }
+    return r;                               /* neither, whatever the sector holds: l_settle makes a library */
 }
 
 static u32 l_ends(const u8 *e)              /* the sector behind entry e */
