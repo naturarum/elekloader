@@ -26,9 +26,12 @@ static u32 l_have, l_ext, l_tab;            /* their library is there; entries p
 static u32 l_lost;                          /* entries that count, but no superblock: 1 to be looked at, 2 it was written again at this power-on */
 static u32 l_used[L_N / 32u];               /* the entries that count */
 static volatile u32 l_free;                 /* how many do not */
+static u32 l_shut;                          /* entries that count past 2,047, but no header: their samples stay, no entry goes there */
 static u32 sealed(const u8 *b, u32 magic);
 static void seal(volatile u8 *b);
 static int32_t commit(void);
+static u32 l_ends(const u8 *e);
+static u32 l_taken(u32 a, u32 b);
 
 static void le32_put(volatile u8 *p, u32 v)
 {
@@ -160,7 +163,7 @@ static int32_t l_slot(u32 *at)
         ;
     for (; k < L_N && bit(l_used, k); k++)
         ;
-    if (k >= L_N)
+    if (k >= L_N || (k >= L_LOW && l_shut))
         return 0;
     if (k >= L_LOW && !l_ext) {
         r = l_extend();
@@ -342,14 +345,39 @@ static u32 l_alone(void)
     u32 num, n = l_tab != 0;
     for (num = 1; num <= SMS_NUM_MAX; num++)
         n += LOF[num] != 0;
-    return n == L_N - l_free;
+    return n == L_N - l_free - (l_shut ? L_N - L_LOW : 0);
+}
+
+/* the header of the second part is blank or spoiled. Entries behind it are of a write cut short, or left from an older library (l_make leaves them, theirs
+ * does too): nobody can say which. So they do not close the library, but where one lies that none of the first 2,048 touches, nothing of ours goes, and
+ * nothing is written behind that header. None of those: the second part is empty */
+static void l_behind(void)
+{
+    static u32 kept[(L_N - L_LOW) / 32u];
+    const u8 *e;
+    u32 k, z;
+    zero32(kept, (L_N - L_LOW) / 32u);
+    for (k = L_LOW; k < L_N; k++) {
+        e = LX + 64u * k;
+        if (l_counts(e) && !l_taken(le32(e), l_ends(e))) {
+            setbit(kept, k - L_LOW, 1);
+            l_shut = 1;
+        }
+    }
+    if (!l_shut) {
+        zero32(LX + 64u * L_LOW, (L_N - L_LOW) * 16u);
+        return;
+    }
+    for (z = 0; z < (L_N - L_LOW) / 32u; z++)       /* only now: they may lie on one another */
+        l_used[L_LOW / 32u + z] = kept[z];
+    l_free -= L_N - L_LOW;
 }
 
 static int32_t l_open(void)
 {
     u32 i, k;
     int32_t r, h, x;
-    l_have = l_ext = l_tab = l_del_due = l_strange = 0;
+    l_shut = l_have = l_ext = l_tab = l_del_due = l_strange = 0;
     zero32(LOF, SMS_NUMS / 2u);
     zero32(FBITS, (CARD_MAX - DATA5) / UNIT / 32u + 1u);
     zero32(l_del, L_N / 32u);
@@ -375,13 +403,13 @@ static int32_t l_open(void)
     if (r)
         return r;
     x = l_head_ok(SECB, L_XMAGIC, L_N, L_XSALT);
-    for (i = 0; i < (L_N - L_LOW) / 8u && (x > 0 || (x && !h)) && !r; i += 128u)
+    for (i = 0; i < (L_N - L_LOW) / 8u && (x >= 0 || !h) && !r; i += 128u)
         r = cardr(L_XINDEX + i, 0x10000u, LX + 64u * L_LOW + 512u * i);
     if (r)
         return r;
     l_ext = x > 0;
     l_have = (u32)h;
-    for (k = 0; k < L_N; k++)
+    for (k = 0; k < (x ? L_N : L_LOW); k++)
         if (l_counts(LX + 64u * k)) {       /* what does not count is free, and stays as it is until its place is used */
             setbit(l_used, k, 1);
             l_free--;
@@ -400,6 +428,8 @@ static int32_t l_open(void)
         r = l_head(L_SUPER, L_MAGIC, 1, L_LOW, L_SALT);
         l_have = r == 0;
     }
+    if (!x)
+        l_behind();
     return r;                               /* neither, whatever the sector holds: l_settle makes a library */
 }
 
@@ -462,12 +492,16 @@ static int32_t l_tables_at(void)
         if (r == 1) {
             s5 = le32(e);
             l_tab = k + 1u;
+            if (l_shut && k >= L_LOW) {     /* ours, but nobody else sees that entry: they get another */
+                setbit(l_used, k, 0);
+                l_tab = 0;
+            }
         }
         if (r)
             return r == 1 ? 0 : r;
         for (i = 0; i < 36 && e[24 + i] == (u8)l_tab_name[i]; i++)
             ;
-        if (i == 36 && !lost)
+        if (i == 36 && !lost && !(l_shut && k >= L_LOW))
             lost = k + 1u;
     }
     if (lost) {                             /* the place is ours, what lay there is gone */
@@ -612,7 +646,7 @@ static void l_match(void)
             here = 1;
         }
     for (k = 0; k < L_N; k++) {
-        if (!bit(l_used, k) || k + 1u == l_tab)
+        if (!bit(l_used, k) || k + 1u == l_tab || (l_shut && k >= L_LOW))
             continue;
         e = LX + 64u * k;
         a = le32(e);
