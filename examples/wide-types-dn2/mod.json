@@ -1,10 +1,10 @@
 {
  "id": "wide-types",
- "version": "0.1",
+ "version": "0.2",
  "title": "Wide machine types: SAMPLER and MULTI under the numbers firmwares agreed on",
  "category": "Examples",
  "license": "GPL-2.0-or-later",
- "description": "For Digiwerk's builds. Digiwerk's machine numbers 5 and 6 mean other machines in other firmwares. This reads Multitone's wide types (owner 7, machine 0 and 1) as SAMPLER and MULTI wherever the OS loads a sound: projects, kits, presets, messages. Saving is unchanged and writes 5 and 6; a preset record that comes in with a new number is put on the +Drive with the old one. A wide type that is not Digiwerk's stays FM TONE, as without this mod. The record code is the Multitone kit's (github.com/w0ts/multitone, kit/csrc/mtdata; copies in kit/), used under its MIT option (kit/LICENSE.kit); these files are GPL-2.0-or-later.",
+ "description": "For Digiwerk's builds. Digiwerk's machine numbers 5 and 6 mean other machines in other firmwares. This stores SAMPLER and MULTI as Multitone's wide types (owner 7, machine 0 and 1) wherever the OS saves a sound, and reads those and the old numbers. Presets and kits on the +Drive keep 5 and 6 (sample-store; a preset record that comes in with a new number is turned back). An older Digiwerk without wide-types 0.1 shows the new numbers as FM TONE. The two records other firmwares look up are put on the +Drive once (in 0x5D8000 to 0x5EE7FF). A wide type that is not Digiwerk's stays FM TONE. The record code is the Multitone kit's (github.com/w0ts/multitone, kit/csrc/mtdata; copies in kit/), used under its MIT option (kit/LICENSE.kit); these files are GPL-2.0-or-later.",
  "device": "digitone-mk2",
  "os": "1.12",
  "sources": [
@@ -20,6 +20,13 @@
    "note": "the sound loader 0x400dd34e has the stored machine: move.b 0xf4(a3),d0; move.l d0,d1. 0x80 and up: ours become 5 and 6"
   },
   {
+   "addr": "0x400dd8b8",
+   "stock": "156b00df00f5",
+   "op": "jmp",
+   "target": "wt_h_out",
+   "note": "the sound saver 0x400dd80a has stored the machine; next: move.b 0xdf(a3),0xf5(a2). 5 and 6 become the new numbers"
+  },
+  {
    "addr": "0x4012ef58",
    "stock": "20522f022f0a",
    "op": "jmp",
@@ -27,12 +34,22 @@
    "note": "a preset's record goes to the +Drive (0x4012ef0c, every way in): our two new numbers become 5 and 6 first; next: movea.l (a2),a0; move.l d2,-(sp); move.l a2,-(sp)"
   }
  ],
+ "subscribe": [
+  {
+   "event": "ev_tick",
+   "fn": "wt_tick",
+   "order": 97
+  }
+ ],
  "exports": [
+  "wt_back",
   "wt_type"
  ],
  "resources": {
   "names": [
-   "stored-sound:type-0x80"
+   "stored-sound:type-0x80",
+   "stored-sound:words-4,8,12,16,20,24,28-of-0x80",
+   "card:two-cells-in-0x5d8000-0x5ee7ff"
   ]
  },
  "requires": [

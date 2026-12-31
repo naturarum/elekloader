@@ -1292,10 +1292,15 @@ static u32 snd_word(u32 w, u32 kind)        /* a word names its machine's banks 
     return SMS_DIRECT(w) ? w : kind == 2 ? (w & 0x7f00u) | 8u : w & 0x7f07u;
 }
 
+extern void (*const wt_back)(u8 *snd);      /* wide-types-dn2: a stored sound with its old machine number again. Weak: 0 without it */
+
 static void stamp(u8 *snd)
 {
     struct sms_rec r;
-    u32 w, i, v[7], c = 0, kind = snd_kind(snd[SND_TYPE]);
+    u32 w, i, v[7], c = 0, kind;
+    if (wt_back)
+        wt_back(snd);
+    kind = snd_kind(snd[SND_TYPE]);
     if (!kind || !sms.ready)
         return;
     w = snd_word(get16(snd + SND_SAMP), kind);

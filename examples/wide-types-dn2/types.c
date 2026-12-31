@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* wide-types (Digitone II OS 1.12): the machine numbers that several firmwares agreed on, read beside Digiwerk's own.
+/* wide-types (Digitone II OS 1.12): the machine numbers that several firmwares agreed on, written instead of Digiwerk's own and read beside them.
  *
  * A stored sound names its machine in one byte. Digiwerk's 5 (SAMPLER) and 6 (MULTI) are other firmwares' numbers too. Multitone's
  * "wide" types (github.com/w0ts/multitone, spec/envelope.md 3.1) are not: owner, a firmware's number in their registry, and machine.
@@ -10,8 +10,10 @@
  * +Drive, and so also in a project that came from another Digitone. A record that has another firmware's fields as well is read from its
  * place on the +Drive. Every other number is left as it is, and the OS makes FM TONE of it.
  *
- * Nothing is written with a new number: the OS's saver writes 5 and 6, and a preset record that comes in with a new one (SysEx) is put on the
- * +Drive with the old one.
+ * The OS's saver writes the new number and that link. Other firmwares look the record up, so the two records are put in their places on the
+ * +Drive once, soon after a sound was saved with one of our machines or loaded with its new number. Presets and kits saved on their own keep the old numbers: sample-store
+ * has the sample's own marks in the same seven words, and those must travel with the sound (wt_back). A preset record that comes in
+ * by SysEx is put there with the old number too (wt_h_rec).
  *
  * kit/ is Multitone's kit, unchanged, under its MIT option (kit/LICENSE.kit). It is compiled here as one unit (-fwhole-program), so that
  * what is not used takes no room; the names that two of its files use for themselves get another one around the #include. */
@@ -31,7 +33,7 @@
 #define USED __attribute__((externally_visible))
 
 /* Elektron's: the +Drive's two take its mutex themselves, 0: done; a mutex is counted for the task that has it */
-extern int wt_card_read(mt_u32 sector, mt_u32 bytes, void *to);
+extern int wt_card_read(mt_u32 sector, mt_u32 bytes, void *to), wt_card_write(mt_u32 sector, mt_u32 bytes, const void *from);
 extern void wt_lock(void *mutex), wt_unlock(void *mutex);
 
 #define CARD_ON      (*(const volatile mt_u32 *)0x4461C68Cu)
@@ -44,6 +46,8 @@ extern void wt_lock(void *mutex), wt_unlock(void *mutex);
 #define MACHINES     2u
 #define REC_LEN      10u                    /* a record with the type alone: section 1, 6 bytes; field 0x4006, 2 bytes; the type */
 #define READS        3u                     /* a read that failed: so often */
+#define TRIES        5u                     /* a record that could not be put on the +Drive: so often, */
+#define AGAIN        90u                    /* three seconds apart */
 
 /* those records' links; scripts/wide_unit.py of dn2-cfw works them out again */
 static const mt_u32 own[MACHINES][2] = { { 0x636AC27Bu, 0xD43172BDu }, { 0xE13343F4u, 0x02BF1BA5u } };
@@ -53,13 +57,19 @@ static mt_u32 busy[4];                      /* the mutex of what follows: two ta
 static mt_u8 sector[512] __attribute__((aligned(16)));          /* the driver's DMA wants it so */
 static struct mt_link last;                 /* the record looked up last, and what it was: a project repeats them */
 static mt_u32 last_type;
+static volatile mt_u32 seen;                /* one of ours was saved, or loaded with its new number: the records are due */
 
 static int card_get(mt_u32 at, mt_u8 *buf)
 {
     return wt_card_read(at, 512u, buf);
 }
 
-static const struct mt_io card = { card_get, 0 };
+static int card_put(mt_u32 at, const mt_u8 *buf)
+{
+    return wt_card_write(at, 512u, buf);
+}
+
+static const struct mt_io card = { card_get, card_put };
 
 static int card_there(void)
 {
@@ -122,7 +132,22 @@ USED mt_u32 wt_in(const mt_u8 *snd)
         type = looked_up(&k);
         wt_unlock(busy);
     }
+    if (type - T_FIRST < MACHINES)
+        seen = 1;
     return type;
+}
+
+/* a sound that the OS has just stored with type 5 or 6: the new number, and the link in the words that the OS left zero */
+USED void wt_out(mt_u8 *snd)
+{
+    mt_u8 b[MT_LINK_BYTES];
+    mt_u32 i = snd[SND_TYPE] - T_FIRST;
+    struct mt_link k = { own[i][0], own[i][1], REC_LEN, 2u };
+    mt_link_encode(b, &k);
+    for (i = 0; i < MT_LINK_BYTES; i++)
+        snd[link_at[i >> 1] + (i & 1u)] = b[i];
+    snd[SND_TYPE] = BYTE;
+    seen = 1;
 }
 
 /* a stored sound with the old number again: for a preset, or a kit saved on its own */
@@ -136,5 +161,36 @@ USED void wt_undo(mt_u8 *snd)
     snd[SND_TYPE] = (mt_u8)type;
 }
 
-/* sample-store's, which has it as a weak import: it reads as 0 in a build without this mod */
+/* sample-store's, which has them as weak imports: they read as 0 in a build without this mod */
+USED void (*const wt_back)(mt_u8 *snd) = wt_undo;
 USED mt_u32 (*const wt_type)(const mt_u8 *snd) = type_of;
+
+/* every pass of the screen's loop: the two records put in their places, where they are not there yet */
+USED void wt_tick(void)
+{
+    static mt_u8 cell[512] __attribute__((aligned(16)));
+    static mt_u32 done, tries, wait;
+    static const mt_u8 head[REC_LEN - 2u] = { 0, MT_SEC_KERNEL, 0, 6, MT_K_WTYPE >> 8, MT_K_WTYPE & 0xFFu, 0, 2 };
+    mt_u8 rec[REC_LEN];
+    struct mt_link k;
+    mt_u32 i;
+    int r;
+    if (!seen || done == MACHINES || !card_there())
+        return;
+    if (wait) {
+        wait--;
+        return;
+    }
+    for (i = 0; i < REC_LEN - 2u; i++)
+        rec[i] = head[i];
+    rec[i] = (OWNER & 0x7Fu) << 1;
+    rec[i + 1u] = (mt_u8)done;
+    wt_lock(busy);
+    r = mt_cell_write(&card, MT_CELL_SOUND, rec, REC_LEN, 2u, cell, sector, &k);
+    wt_unlock(busy);
+    if (r < 0 && ++tries < TRIES) {
+        wait = AGAIN;
+        return;
+    }
+    done = r < 0 ? MACHINES : done + 1u;    /* the +Drive refuses: at the next power-on. No room: the next one */
+}
