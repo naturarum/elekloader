@@ -36,10 +36,17 @@ The mode in USB CONFIG is never changed. The Digitone goes back to it when nothi
 the last time somebody asked for the mode's state (message 44, READ). The page asks once a minute from the switch there to the
 switch back, also while it sends by SysEx and while the browser's window is open. WRITE and STATUS do not count.
 
-**If the USB controller does not let go of the channel** after a transfer that broke off (nobody has seen that yet), the mod stops
-waiting after a millisecond and takes no more blocks. MIDI and samples by SysEx go on. It then stays in the fast mode, because the
-OS's own way out of a mode waits for the controller without a limit. Switch the Digitone off and on. Pulling the cable may do too,
-but the OS takes that same way out then.
+**Leaving the USB.** The OS takes a USB mode down while the controller may still have something to send, and then waits for the controller
+without a limit. On a Digitone II with another firmware that uses this same code we measured what that can do (31 December 2026): of 71 restarts
+that left the USB with its endpoints still on, 9 left the Digitone without USB until its power was cut; of 39 that emptied the endpoints and
+switched them off first, none did, and the next one without that failed again. Why it happens is not known. So this mod empties the endpoints
+and switches them off before every switch of its own, and seven places in the OS's USB code do the same for the OS's own ways out: a cable
+pulled, the computer asleep, a mode chosen by hand. They are in `mod.json`, and `kit/usbleave.S` explains each. No wait there is longer than a
+few milliseconds. On Digiwerk itself none of this has been measured.
+
+**If the USB controller does not let go of the channel** after a transfer that broke off, the mod stops waiting after a millisecond and takes
+no more blocks. Samples by SysEx go on. A moment later the Digitone leaves the USB and comes back, with the controller reset, at most three
+times in a row; after that the channel can be used again.
 
 When the button has to be pressed a second time ("Choose the Digitone") and nobody does for two minutes, it goes back too.
 
@@ -53,18 +60,18 @@ This folder in the list of mods is all it takes (dn2-cfw: `scripts/fu_build.py` 
 To leave it out, take this one mod off the list. Nothing else changes: `sample-store` imports its names weakly, answers messages
 44 and 45 as it answers any message it does not know, and does what it did before. It keeps 1.6 KB of code that then never runs.
 
-The five files in `kit/` are copies from Multitone's firmware kit (`kit/csrc/mtusb` at commit 3fa1a3f), not changed. Nothing else of Multitone is needed, and nothing of Multitone has to be on
+The six files in `kit/` are copies from Multitone's firmware kit (`kit/csrc/mtusb` at commit f49cdf0), not changed. Nothing else of Multitone is needed, and nothing of Multitone has to be on
 the Digitone.
 
 ## What it takes
 
 | | |
 |---|---|
-| Code | 6.1 KB here, 1.6 KB more in `sample-store` |
+| Code | 7.4 KB here, 1.6 KB more in `sample-store` |
 | RAM | 0.5 KB, and 140 KB of buffers at 0x47120000 to 0x47143000. **Keep that range free**: it is in `sample-store`'s region, and nothing else may be put there |
-| Unpacking gap | 7,633 bytes left with all mods of 0.7.2 and this one; 10,373 in 0.7.2 itself. `elekloader.patch` prints it ("min gap") |
-| The OS's receive buffer | 100,281 bytes left; 105,230 in 0.7.2 itself |
-| OS | four places in the USB code (`mod.json`), `ev_tick`, one task made at the first transfer |
+| Unpacking gap | 6,966 bytes left with all mods of 0.7.2 and this one; 10,373 in 0.7.2 itself. `elekloader.patch` prints it ("min gap") |
+| The OS's receive buffer | 99,473 bytes left; 105,230 in 0.7.2 itself |
+| OS | eleven places in the USB code (`mod.json`), `ev_tick`, one task made at the first transfer |
 
 ## What to try on a unit
 
@@ -95,7 +102,8 @@ data: four bytes in the middle of the USB interface's descriptor (`OURS` in `kit
 Tested, all of it in an emulator or in Node (dn2-cfw):
 
 - `scripts/fu_build.py`, then `scripts/fast_unit.py`: the mod's real code with `sample-store`'s. The switch and its lease, whole
-  samples, damaged blocks, a cable pulled after every step, the +Drive refusing, a controller that does not let go, a power cut, and a build without the mod.
+  samples, damaged blocks, a cable pulled after every step, the +Drive refusing, a controller that does not let go, the OS's own ways out of a mode with such a
+  controller (0.7.2's never come back), a power cut, and a build without the mod.
 - `tools/patcher/web/test_drivefast.mjs`: the page against a stand-in for the Digitone. There and back, every way to fail, the button,
   two pages at once.
 - `tools/patcher/web/test_drivefast_unit.mjs`: the page's code against the mod's.

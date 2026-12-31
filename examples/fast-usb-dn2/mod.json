@@ -12,7 +12,8 @@
   "mode.c",
   "xfer.c",
   "kit/usbhook.c",
-  "kit/usbhook.S"
+  "kit/usbhook.S",
+  "kit/usbleave.S"
  ],
  "sites": [
   {
@@ -42,6 +43,55 @@
    "op": "jmp",
    "target": "mt_usb_hand_hook",
    "note": "the setter behind USB CONFIG's rows: link.w fp,#-4; move.l 8(fp),d0. A mode chosen by hand ends the fast one"
+  },
+  {
+   "addr": "0x4000436e",
+   "stock": "42b9fc0b01c4",
+   "op": "jsr",
+   "target": "mt_usb_ep1_hook",
+   "note": "USB MIDI's endpoint 1 taken down: clr.l 0xfc0b01c4. Emptied first, 1 ms at most, then off; the OS waits here without an end"
+  },
+  {
+   "addr": "0x40004d34",
+   "stock": "42b9fc0b01c8",
+   "op": "jsr",
+   "target": "mt_usb_ep2_hook",
+   "note": "Overbridge's endpoint 2 taken down: clr.l 0xfc0b01c8. The same"
+  },
+  {
+   "addr": "0x40004054",
+   "stock": "42b9fc0b01cc",
+   "op": "jsr",
+   "target": "mt_usb_ep3_off",
+   "note": "USB AUDIO/MIDI taken down, endpoint 3: clr.l 0xfc0b01cc. Emptied before it is off"
+  },
+  {
+   "addr": "0x4000405a",
+   "stock": "42b9fc0b01c8",
+   "op": "jsr",
+   "target": "mt_usb_ep2_off",
+   "note": "the same, endpoint 2: clr.l 0xfc0b01c8"
+  },
+  {
+   "addr": "0x400035ee",
+   "stock": "42b9fc0b01cc",
+   "op": "jsr",
+   "target": "mt_usb_ep3_off",
+   "note": "Overbridge taken down, endpoint 3: clr.l 0xfc0b01cc. Emptied before it is off"
+  },
+  {
+   "addr": "0x400050fc",
+   "stock": "42b9fc0b01c8",
+   "op": "jsr",
+   "target": "mt_usb_ep2_off",
+   "note": "the same, endpoint 2: clr.l 0xfc0b01c8"
+  },
+  {
+   "addr": "0x40006dda",
+   "stock": "2039fc0b01b0",
+   "op": "jsr",
+   "target": "mt_usb_bus_hook",
+   "note": "the bus reset: move.l 0xfc0b01b0,d0. Its two waits for the controller end after 1 ms each at most"
   }
  ],
  "subscribe": [
@@ -58,6 +108,8 @@
    "usb-request-hook",
    "usb-config-setter",
    "usb-endpoint-2",
+   "usb-endpoint-teardowns",
+   "usb-bus-reset-waits",
    "os-task:prio4-fast-usb",
    "sample-library-messages:44,45"
   ]
