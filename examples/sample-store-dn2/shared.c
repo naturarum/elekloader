@@ -26,6 +26,7 @@ static u32 l_have, l_ext, l_tab;            /* their library is there; entries p
 static u32 l_used[L_N / 32u];               /* the entries that count */
 static volatile u32 l_free;                 /* how many do not */
 static u32 sealed(const u8 *b, u32 magic);
+static void seal(volatile u8 *b);
 static int32_t commit(void);
 
 static void le32_put(volatile u8 *p, u32 v)
@@ -515,16 +516,62 @@ static u32 l_named(u32 num, const u8 *e)    /* whether entry e has sample num's 
     return !e[48];
 }
 
+/* samples of ours that another firmware renamed and that were read once, so that not every power-on reads them again: a sector of its own, up to 63 pairs of
+ * the checksums of our entry and of theirs. Any change to either of the two, and the sample is read again. What it says is only ever "this is ours".
+ * On 16 bytes and a whole sector, so the +Drive's driver reads and writes them in place, after a cpushl of each of their lines (0x4012c92a, 0x4012cb4a) */
+static u32 l_seen[128] __attribute__((aligned(16))), l_next[128] __attribute__((aligned(16))), l_next_n;
+
+static void l_seen_read(void)
+{
+    zero32(l_next, 128);
+    l_next_n = 0;
+    if (fw_card_read(SEC_NAMES, 512, l_seen) || !sealed((const u8 *)l_seen, 0x4457534eu))
+        zero32(l_seen, 128);
+}
+
+static void l_seen_write(void)
+{
+    u32 i, new = 0;
+    l_next[0] = 0x4457534eu;                /* 'DWSN' */
+    seal((u8 *)l_next);
+    for (i = 0; i < 128; i++)
+        new |= l_next[i] ^ l_seen[i];
+    if (new && (l_next_n || l_seen[0]) && !l_strange)
+        (void)fw_card_write(SEC_NAMES, 512, l_next);    /* it failed: they are read again the next time */
+}
+
+static void l_know(u32 num, const u8 *e)
+{
+    if (l_next_n >= 126u)
+        return;
+    l_next[++l_next_n] = INDEX[num].crc;
+    l_next[++l_next_n] = le32(e + 60);
+}
+
+static u32 l_known(u32 num, const u8 *e)
+{
+    u32 i;
+    for (i = 1; i < 127u; i += 2)
+        if (l_seen[i] == INDEX[num].crc && l_seen[i + 1u] == le32(e + 60)) {
+            l_know(num, e);
+            return 1;
+        }
+    return 0;
+}
+
 /* entry e has sample num's place and length: 0 it is ours, 1 another's all the same, 2 nobody knows. Ours was deleted over there, and a new one went to the
  * same place. Only the frames tell, so one with another name is read: ours renamed over there stays ours. With the same name it is taken for ours unread */
 static u32 l_another(u32 num, const u8 *e)
 {
     u32 sum, theirs = le32(e + 16), r;
-    if (l_named(num, e))
+    if (l_named(num, e) || (theirs && l_known(num, e)))
         return 0;
     r = l_whole(num, &sum, 0);
-    if (r == 1)
+    if (r == 1) {
+        if (theirs)                         /* without a sum it would not show that the frames are others by now; l_work puts it in */
+            l_know(num, e);
         return 0;
+    }
     return r == 2 && (!theirs || sum == theirs) ? 1 : 2;    /* (a sum of 0: they have not worked it out) */
 }
 
@@ -534,6 +581,7 @@ static void l_match(void)
     volatile u16 *head = SNDT, *next = SNDT + 2048;
     const u8 *e;
     u32 k, num, a, b, sum, r, here = 0;
+    l_seen_read();
     zero32(head, 1024);
     for (num = SMS_NUM_MAX; num; num--)
         if (INDEX[num].kind) {
@@ -608,7 +656,10 @@ static int32_t l_settle(void)
             l_tab = k;
         }
     }
-    return l_enter_all();
+    r = l_enter_all();
+    if (!r)
+        l_seen_write();
+    return r;
 }
 
 /* one sample whose entry is still without its sum, or has another name; or that has none after an error -> 1 done, 0 nothing to do or not now */

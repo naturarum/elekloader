@@ -52,6 +52,7 @@ static u32 s5 = S5_HOME;
 #define SEC_ACT (S5 + 0x240u)
 #define SEC_LIST (S5 + 0x248u)
 #define SEC_MARK (S5 + 0x2a0u)
+#define SEC_NAMES (S5 + 0x2c0u)             /* what l_another found out (shared.c); a build that does not know of it leaves it alone */
 #define SEC_INDEX (S5 + 0x400u)
 #define SEC_EXTRA (S5 + 0x1000u)
 #define DATA5 0x8c0000u                     /* ours go here and up; the card's last GiB stays free (notes/SMP17) */
