@@ -1,0 +1,25 @@
+{
+ "id": "multitone",
+ "version": "0.1",
+ "title": "In a Multitone slot: says what it is and answers Multitone's page",
+ "category": "Examples",
+ "license": "GPL-2.0-or-later",
+ "author": "w0ts",
+ "description": "For Digiwerk's builds. Multitone's descriptor (name, version, machines, parts of the +Drive) and its receiver over USB (F0 00 20 3C 7D 03): which slot runs, pick another, install into a slot, restart. The report of a good start is guest-ok's. Restarted on a Digitone II in a test build; the rest is emulator-tested only. The files in multitone/ are w0ts/multitone's, MIT.",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": ["hooks.s", "desc.s", "member.c"],
+ "cflags": ["-Os", "-fwhole-program", "-DMT_RX_NUMBER=7u", "-DMT_RX_NO_PAUSE", "-DMT_RX_NO_HEALTHY", "-DMT_RX_REMOTE=1", "-DMT_SEC_BSS",
+  "-U__UINT32_TYPE__", "-D__UINT32_TYPE__=unsigned int", "-U__INT32_TYPE__", "-D__INT32_TYPE__=int"],
+ "sites": [
+  {
+   "addr": "0x4012194e",
+   "stock": "4feffff048d70c0c",
+   "op": "jmp",
+   "target": "mt_h_sysex",
+   "note": "the SysEx router at its entry (MIDI task): mt_rx(message, length, source), its first two instructions, on at 0x40121956"
+  }
+ ],
+ "subscribe": [{"event": "ev_tick", "fn": "mt_tick", "order": 97}],
+ "requires": ["core", "guest-ok"]
+}
