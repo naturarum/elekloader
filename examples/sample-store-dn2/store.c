@@ -915,6 +915,10 @@ static int32_t commit(void)
         }
         if (!jn)
             break;
+        if (d_misc & 2u) {                  /* another project came while this was put together: its list may be in here, with the header of the one before */
+            jundo();
+            continue;
+        }
         copy8(JBUF, (const u8 *)"DWSJ", 4);
         put32(JBUF + 4, jseq + 1u);
         put32(JBUF + 8, jn);
