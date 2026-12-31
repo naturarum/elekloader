@@ -1001,15 +1001,22 @@ static void tail_live(u32 k, struct ptail *t)       /* kit k's ten, as the activ
     }
 }
 
+extern u32 (*const wt_type)(const u8 *snd);  /* wide-types-dn2: a stored sound's machine, also from its new number. Weak: 0 without it */
+
+static u32 snd_type(const u8 *snd)
+{
+    return wt_type ? wt_type(snd) : snd[SND_TYPE];
+}
+
 static u32 p_uses_sampler(const u8 *st)
 {
     u32 k, i;
     for (k = 0; k < P_KITS; k++)
         for (i = 0; i < 16; i++)
-            if (st[P_KIT(k) + 0x3c + SND * i + SND_TYPE] == 5)
+            if (snd_type(st + P_KIT(k) + 0x3c + SND * i) == 5)
                 return 1;
     for (i = 0; i < 128; i++)
-        if (st[P_POOL + SND * i + SND_TYPE] == 5)
+        if (snd_type(st + P_POOL + SND * i) == 5)
             return 1;
     return 0;
 }
