@@ -208,7 +208,7 @@ static int32_t l_enter(u32 num, u32 sum)
     s = irq_off();
     copy32(&e, &INDEX[num], 16);
     irq_on(s);
-    if (!e.kind || LOF[num])
+    if (!e.kind || LOF[num] || bit(l_doubt, num))
         return 0;
     r = l_slot(&k);
     if (r || !k)
@@ -238,7 +238,7 @@ static int32_t l_enter_all(void)
     u32 num, k = 0, n = 0, i, last = 0;
     int32_t r = 0;
     for (num = 1; num <= SMS_NUM_MAX + 1u; num++) {
-        if (num <= SMS_NUM_MAX && (!INDEX[num].kind || LOF[num]))
+        if (num <= SMS_NUM_MAX && (!INDEX[num].kind || LOF[num] || bit(l_doubt, num)))
             continue;
         if (num <= SMS_NUM_MAX) {
             r = l_slot(&k);
@@ -334,6 +334,7 @@ static int32_t l_open(void)
     zero32(FBITS, (CARD_MAX - DATA5) / UNIT / 32u + 1u);
     zero32(l_del, L_N / 32u);
     zero32(l_due, SMS_NUMS / 32u);
+    zero32(l_doubt, SMS_NUMS / 32u);
     zero32(l_used, L_N / 32u);
     zero32(LX, L_N * 16u);
     l_free = L_N;
@@ -500,12 +501,39 @@ static void l_foreign(u32 a, u32 b)         /* these sectors are not ours to use
         FBITS[u >> 5] |= units_mask(u, v);
 }
 
+static u32 l_named(u32 num, const u8 *e)    /* whether entry e has sample num's name */
+{
+    u32 i;
+    u8 c;
+    for (i = 0; i < 24; i++) {
+        c = (u8)INDEX[num].name[i];
+        if (e[24 + i] != c)
+            return 0;
+        if (!c)
+            return 1;
+    }
+    return !e[48];
+}
+
+/* entry e has sample num's place and length: 0 it is ours, 1 another's all the same, 2 nobody knows. Ours was deleted over there, and a new one went to the
+ * same place. Only the frames tell, so one with another name is read: ours renamed over there stays ours. With the same name it is taken for ours unread */
+static u32 l_another(u32 num, const u8 *e)
+{
+    u32 sum, theirs = le32(e + 16), r;
+    if (l_named(num, e))
+        return 0;
+    r = l_whole(num, &sum, 0);
+    if (r == 1)
+        return 0;
+    return r == 2 && (!theirs || sum == theirs) ? 1 : 2;    /* (a sum of 0: they have not worked it out) */
+}
+
 /* their list against ours: which entry is which sample's, what is theirs, what was taken away over there */
 static void l_match(void)
 {
     volatile u16 *head = SNDT, *next = SNDT + 2048;
     const u8 *e;
-    u32 k, num, a, b, sum, here = 0;
+    u32 k, num, a, b, sum, r, here = 0;
     zero32(head, 1024);
     for (num = SMS_NUM_MAX; num; num--)
         if (INDEX[num].kind) {
@@ -522,19 +550,27 @@ static void l_match(void)
         for (num = head[(a ^ (a >> 11)) & 2047u]; num; num = next[num])
             if (INDEX[num].sector == a && INDEX[num].frames == le32(e + 4) && e[12] == L_MONO16 && !LOF[num])
                 break;
-        if (num) {
+        r = num ? l_another(num, e) : 1;
+        if (r == 2)
+            setbit(l_doubt, num, 1);
+        if (!r) {
             LOF[num] = (u16)(k + 1u);
             if (!le32(e + 16))
                 setbit(l_due, num, 1);
         }
     }
     for (num = 1; num <= SMS_NUM_MAX && here; num++) {
-        if (!INDEX[num].kind || LOF[num])
+        if (!INDEX[num].kind || LOF[num] || bit(l_doubt, num))
             continue;
         a = INDEX[num].sector;
         b = a + (ext_bytes(INDEX[num].frames) >> 9);
-        if (l_taken(a, b) && INDEX[num].kind <= 2u && l_whole(num, &sum, 0) == 2)
+        if (!l_taken(a, b) || INDEX[num].kind > 2u)
+            continue;
+        r = l_whole(num, &sum, 0);
+        if (r == 2)
             drop_num(num);                  /* another's sample lies there now. All others get an entry: l_enter_all */
+        else if (!r)
+            setbit(l_doubt, num, 1);
     }
     for (k = 0; k < L_N; k++) {             /* only now: until here the units in use were ours alone */
         if (!bit(l_used, k))

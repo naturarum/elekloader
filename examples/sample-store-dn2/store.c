@@ -303,6 +303,7 @@ static volatile int32_t card_res;           /* the +Drive's last result */
 static volatile u32 d_misc, d_list[3], d_fold, d_index[64];         /* sectors to save: misc 1 the superblock, 2 the
                                                active project's header; then a bit a sector */
 static volatile u32 l_del[L_N / 32u], l_due[SMS_NUMS / 32u], l_del_due;     /* the shared library: entries to clear, numbers whose entry is to be written */
+static volatile u32 l_doubt[SMS_NUMS / 32u];        /* numbers whose place may be another's by now: no entry, and the place is never freed */
 static u32 l_strange;                       /* a list of theirs that we do not know: nothing at all is written (cardw), and nothing new comes */
 static volatile u32 jseq, home_due;         /* the journal's sequence; sectors of it still to reach their places */
 
@@ -679,6 +680,7 @@ static void drop_num(u32 num)
     }
     zero32(&INDEX[num], 16);
     irq_on(s);
+    setbit(l_doubt, num, 0);
     setbit(d_index, num >> 3, 1);
     n_samples--;
     sms.rev_lib++;
