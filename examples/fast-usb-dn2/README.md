@@ -1,12 +1,12 @@
 # fast-usb-dn2: samples over USB blocks instead of SysEx
 
-**On by itself once it is in the build. On Digiwerk it has run in an emulator only, never on a unit.** Needs the `sample-store` beside it, the one
+**On by itself once it is in the build. On a unit it has run in one test build, driven by a script, not yet with the page** ("What is tested" below). Needs the `sample-store` beside it, the one
 with `fastusb.c`.
 
 With this mod the Digitone can show up as USB MIDI plus one USB channel for raw data. The Sample Library page then sends a
 sample's frames over that with WebUSB instead of in SysEx messages. It does so by itself. Without WebUSB (Safari, Firefox),
-without this mod and after any error it sends SysEx, without a question. How much faster it is on Digiwerk has not been measured;
-the same USB code brings samples in at 5 to 7 MB a second on another firmware for the Digitone II, against 0.16 as SysEx.
+without this mod and after any error it sends SysEx, without a question. Measured on a unit with a script instead of the page: 10 MB in
+4.1 seconds, 2.4 MB a second, against 0.16 as SysEx.
 
 **Why it is on by itself.** Nobody has to know about it or find a setting, and it never stands in the way: any refusal or error
 means SysEx, as before. What it costs is the moment without MIDI below, and that is the reason to leave the mod out.
@@ -42,7 +42,12 @@ that left the USB with its endpoints still on, 9 left the Digitone without USB u
 switched them off first, none did, and the next one without that failed again. Why it happens is not known. So this mod empties the endpoints
 and switches them off before every switch of its own, and seven places in the OS's USB code do the same for the OS's own ways out: a cable
 pulled, the computer asleep, a mode chosen by hand. They are in `mod.json`, and `kit/usbleave.S` explains each. No wait there is longer than a
-few milliseconds. On Digiwerk itself none of this has been measured.
+few milliseconds. Measured on Digiwerk on 1 January 2027: the OS's restart and this mod's own switches, without a loss. Not measured: the cable
+pulled, the computer asleep, a mode chosen by hand.
+
+**When nothing moves.** A transfer whose computer is silent for 10 seconds ends. The time a whole block waits for the mod's own task does not
+count: that task is below the screen's, and a screen that draws without a pause keeps it waiting. 0.7.2's screensaver did so on a unit, for up to
+12 seconds. If the task does not run for 60 seconds the transfer ends too, so nothing can hold the mode for good.
 
 **If the USB controller does not let go of the channel** after a transfer that broke off, the mod stops waiting after a millisecond and takes
 no more blocks. Samples by SysEx go on. A moment later the Digitone leaves the USB and comes back, with the controller reset, at most three
@@ -60,7 +65,7 @@ This folder in the list of mods is all it takes (dn2-cfw: `scripts/fu_build.py` 
 To leave it out, take this one mod off the list. Nothing else changes: `sample-store` imports its names weakly, answers messages
 44 and 45 as it answers any message it does not know, and does what it did before. It keeps 1.6 KB of code that then never runs.
 
-The six files in `kit/` are copies from Multitone's firmware kit (`kit/csrc/mtusb` at commit f49cdf0), not changed. Nothing else of Multitone is needed, and nothing of Multitone has to be on
+The six files in `kit/` are copies from Multitone's firmware kit (`kit/csrc/mtusb` at commit cb613ab), not changed. Nothing else of Multitone is needed, and nothing of Multitone has to be on
 the Digitone.
 
 ## What it takes
@@ -69,8 +74,8 @@ the Digitone.
 |---|---|
 | Code | 7.4 KB here, 1.6 KB more in `sample-store` |
 | RAM | 0.5 KB, and 140 KB of buffers at 0x47120000 to 0x47143000. **Keep that range free**: it is in `sample-store`'s region, and nothing else may be put there |
-| Unpacking gap | 6,966 bytes left with all mods of 0.7.2 and this one; 10,373 in 0.7.2 itself. `elekloader.patch` prints it ("min gap") |
-| The OS's receive buffer | 99,473 bytes left; 105,230 in 0.7.2 itself |
+| Unpacking gap | 6,947 bytes left with all mods of 0.7.2 and this one; 10,373 in 0.7.2 itself. `elekloader.patch` prints it ("min gap") |
+| The OS's receive buffer | 99,372 bytes left; 105,230 in 0.7.2 itself |
 | OS | eleven places in the USB code (`mod.json`), `ev_tick`, one task made at the first transfer |
 
 ## What to try on a unit
@@ -90,8 +95,8 @@ data: four bytes in the middle of the USB interface's descriptor (`OURS` in `kit
 
 ## Not known yet
 
-- Everything the emulator has no USB controller for: the endpoint, its stall and how the browser clears it, the caches, timing.
-- Its speed on Digiwerk, and what it costs while the sequencer runs.
+- How the browser clears a stalled endpoint.
+- What it costs while the sequencer runs.
 - The USB ID, 0x1935:0x5758, is the kit's prototype. It has Elektron's vendor number and should change before a release.
   A free one, 0x1209:0x5758, is requested from pid.codes (their pull request 1523). Once it is granted, `XF_VID` in the kit's
   `usbxfer.c` and `IDS` in the page's `drivefast.js` change together, and every browser asks once more.
@@ -99,14 +104,17 @@ data: four bytes in the middle of the USB interface's descriptor (`OURS` in `kit
 
 ## What is tested, and what is not
 
-Tested, all of it in an emulator or in Node (dn2-cfw):
+Tested in an emulator or in Node (dn2-cfw):
 
 - `scripts/fu_build.py`, then `scripts/fast_unit.py`: the mod's real code with `sample-store`'s. The switch and its lease, whole
-  samples, damaged blocks, a cable pulled after every step, the +Drive refusing, a controller that does not let go, the OS's own ways out of a mode with such a
+  samples, a screen that leaves the mod's task no time, damaged blocks, a cable pulled after every step, the +Drive refusing, a controller that does not let go, the OS's own ways out of a mode with such a
   controller (0.7.2's never come back), a power cut, and a build without the mod.
 - `tools/patcher/web/test_drivefast.mjs`: the page against a stand-in for the Digitone. There and back, every way to fail, the button,
   two pages at once.
 - `tools/patcher/web/test_drivefast_unit.mjs`: the page's code against the mod's.
+
+Tested on a Digitone II on 1 January 2027, by a script in place of the page, with a test build that also had Multitone's restart and still had the kit's
+earlier limit of 10 seconds: 51 samples of 144 KB and three of 10 MB, read back whole; the switch there and back; 72 restarts, 39 of them out of the fast mode.
 
 Not tested: everything under "Not known yet", a real browser with a real Digitone, and the sound engine playing meanwhile.
 
