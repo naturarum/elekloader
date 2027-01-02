@@ -52,6 +52,7 @@ static u32 s5 = S5_HOME;
 #define SEC_ACT (S5 + 0x240u)
 #define SEC_LIST (S5 + 0x248u)
 #define SEC_MARK (S5 + 0x2a0u)
+#define SEC_NAMES (S5 + 0x2c0u)             /* what l_another found out (shared.c); a build that does not know of it leaves it alone */
 #define SEC_INDEX (S5 + 0x400u)
 #define SEC_EXTRA (S5 + 0x1000u)
 #define DATA5 0x8c0000u                     /* ours go here and up; the card's last GiB stays free (notes/SMP17) */
@@ -303,6 +304,7 @@ static volatile int32_t card_res;           /* the +Drive's last result */
 static volatile u32 d_misc, d_list[3], d_fold, d_index[64];         /* sectors to save: misc 1 the superblock, 2 the
                                                active project's header; then a bit a sector */
 static volatile u32 l_del[L_N / 32u], l_due[SMS_NUMS / 32u], l_del_due;     /* the shared library: entries to clear, numbers whose entry is to be written */
+static volatile u32 l_doubt[SMS_NUMS / 32u];        /* numbers whose place may be another's by now: no entry, and the place is never freed */
 static u32 l_strange;                       /* a list of theirs that we do not know: nothing at all is written (cardw), and nothing new comes */
 static volatile u32 jseq, home_due;         /* the journal's sequence; sectors of it still to reach their places */
 
@@ -679,6 +681,7 @@ static void drop_num(u32 num)
     }
     zero32(&INDEX[num], 16);
     irq_on(s);
+    setbit(l_doubt, num, 0);
     setbit(d_index, num >> 3, 1);
     n_samples--;
     sms.rev_lib++;
@@ -789,9 +792,10 @@ static void act_build(volatile u8 *b)
     seal(b);
 }
 
+#define L_LOCKED (-20)                      /* the +Drive's last result (STATUS) while l_strange: the page says what helps */
 static int32_t cardw(u32 sector, u32 bytes, const void *buf)
 {
-    int32_t r = l_strange ? -1 : fw_card_write(sector, bytes, buf);
+    int32_t r = l_strange ? L_LOCKED : fw_card_write(sector, bytes, buf);
     if (r)
         card_res = r;
     return r;
@@ -915,6 +919,10 @@ static int32_t commit(void)
         }
         if (!jn)
             break;
+        if (d_misc & 2u) {                  /* another project came while this was put together: its list may be in here, with the header of the one before */
+            jundo();
+            continue;
+        }
         copy8(JBUF, (const u8 *)"DWSJ", 4);
         put32(JBUF + 4, jseq + 1u);
         put32(JBUF + 8, jn);
@@ -993,15 +1001,22 @@ static void tail_live(u32 k, struct ptail *t)       /* kit k's ten, as the activ
     }
 }
 
+extern u32 (*const wt_type)(const u8 *snd);  /* wide-types-dn2: a stored sound's machine, also from its new number. Weak: 0 without it */
+
+static u32 snd_type(const u8 *snd)
+{
+    return wt_type ? wt_type(snd) : snd[SND_TYPE];
+}
+
 static u32 p_uses_sampler(const u8 *st)
 {
     u32 k, i;
     for (k = 0; k < P_KITS; k++)
         for (i = 0; i < 16; i++)
-            if (st[P_KIT(k) + 0x3c + SND * i + SND_TYPE] == 5)
+            if (snd_type(st + P_KIT(k) + 0x3c + SND * i) == 5)
                 return 1;
     for (i = 0; i < 128; i++)
-        if (st[P_POOL + SND * i + SND_TYPE] == 5)
+        if (snd_type(st + P_POOL + SND * i) == 5)
             return 1;
     return 0;
 }
@@ -1277,10 +1292,15 @@ static u32 snd_word(u32 w, u32 kind)        /* a word names its machine's banks 
     return SMS_DIRECT(w) ? w : kind == 2 ? (w & 0x7f00u) | 8u : w & 0x7f07u;
 }
 
+extern void (*const wt_back)(u8 *snd);      /* wide-types-dn2: a stored sound with its old machine number again. Weak: 0 without it */
+
 static void stamp(u8 *snd)
 {
     struct sms_rec r;
-    u32 w, i, v[7], c = 0, kind = snd_kind(snd[SND_TYPE]);
+    u32 w, i, v[7], c = 0, kind;
+    if (wt_back)
+        wt_back(snd);
+    kind = snd_kind(snd[SND_TYPE]);
     if (!kind || !sms.ready)
         return;
     w = snd_word(get16(snd + SND_SAMP), kind);
@@ -3047,6 +3067,19 @@ static int32_t tables_move(void)            /* from where they lie to there, wit
     return r ? r : tables_rest();
 }
 
+/* the last transaction's entries, which may not have reached their places, into RAM alone: nothing may be written yet */
+static int32_t journal_seen(u32 b)
+{
+    u32 i, s;
+    int32_t r = cardr(b ? SEC_JB : SEC_JA, 512u * (1u + JMAX), JBUF);
+    for (i = 0; !r && jseq && i < get32(JBUF + 8); i++) {
+        s = get32(JBUF + 16 + 4 * i);
+        if (s >= SEC_INDEX && s < SEC_INDEX + INDEX_SECS)
+            copy32(&INDEX[8 * (s - SEC_INDEX)], JBUF + 512u * (1u + i), 128);
+    }
+    return r;
+}
+
 /* the library from the +Drive into RAM, at power-on; made new when there is none */
 static int32_t lib_read(void)
 {
@@ -3075,6 +3108,8 @@ static int32_t lib_read(void)
     if (r && r != 1)
         return r;
     have = (u32)r;
+    if (l_lost == 1 && (clash || !have))
+        l_lock();                           /* theirs are among them, or our tables cannot say */
     /* the last transaction, whole in the journal: to its places, in case the power went before they were written. Not where the
        superblocks are gone: what is left of the journal may be its older half */
     r = cardr(SEC_JA, 512u * (1u + JMAX), JBUF);
@@ -3087,7 +3122,7 @@ static int32_t lib_read(void)
     if (sealed(LD_BUF, 0x4457534au) && get32(LD_BUF + 8) <= JMAX && get32(LD_BUF + 12) == crc32(LD_BUF + 512, 512u * get32(LD_BUF + 8)))
         sb = get32(LD_BUF + 4);
     jseq = sb > sa ? sb : sa;
-    if (jseq && have && !clash && !l_strange) {
+    if (jseq && have && !clash && !l_strange && l_lost != 1) {
         r = homes(sb > sa ? LD_BUF : JBUF);
         if (r)
             return r;
@@ -3096,8 +3131,10 @@ static int32_t lib_read(void)
     if (r)
         return r;
     i = sealed(LD_BUF, 0x44575335u) ? 0 : sealed(LD_BUF + 4096, 0x44575335u) ? 4096 : 1;
+    if (i == 1 && l_lost == 1)
+        l_lock();
     if (i == 1 && l_strange)
-        return -1;                          /* no library of ours, and a list we do not know: none is made */
+        return L_LOCKED;                          /* no library of ours, and a list we do not know: none is made */
     if (i == 1) {                           /* a sample of theirs covers both superblocks, or did: each entry of the index still speaks for itself */
         for (n = 0; n < INDEX_SECS; n += 128u) {
             r = cardr(SEC_INDEX + n, 0x10000u, (void *)&INDEX[8 * n]);
@@ -3121,6 +3158,8 @@ static int32_t lib_read(void)
             r = cardr(SEC_LIST, 512u * LIST_SECS, (void *)LIST);
         for (n = 0; n < INDEX_SECS && !r; n += 128u)
             r = cardr(SEC_INDEX + n, 0x10000u, (void *)&INDEX[8 * n]);
+        if (!r && l_lost == 1)
+            r = journal_seen(sb > sa);
         if (!r)
             r = cardr(SEC_ACT, 512, SECB);
         if (r)
@@ -3178,7 +3217,18 @@ static int32_t lib_read(void)
             l_foreign(DATA5, card_end);     /* nobody knows what is free: what is there plays, nothing new comes */
         else
             l_match();
-        if (clash) {
+        if (l_lost == 1) {
+            if (l_alone()) {                /* the superblock again, and from the start, the journal's transaction this time too */
+                r = l_head(L_SUPER, L_MAGIC, 1, L_LOW, L_SALT);
+                if (r)
+                    return r;               /* not written: ld_task's next try does the same */
+                l_lost = 2;
+                return lib_read();
+            }
+            l_lock();
+            l_foreign(DATA5, card_end);
+        }
+        if (clash && !l_strange) {
             r = tables_move();
             if (r)
                 return r;
@@ -3264,11 +3314,15 @@ static void identity(void)
     act_follow();
 }
 
+#include "fastusb.c"
+
 /* a piece of a sample being sent, from the write buffer */
 static void put_piece(void)
 {
     int32_t r = 0;
     u32 all = 2u * put_e.frames;
+    if (fast_piece())                       /* it was not a WRITE's (fastusb.c) */
+        return;
     if (dirty()) {                          /* its place may have been a removed sample's: that is saved first */
         r = commit();
         save_failed = r != 0;
@@ -3409,7 +3463,7 @@ static void ld_task(void)
         card_res = r;
         sms.card = 1;
     } else {
-        card_res = 0;
+        card_res = l_strange ? L_LOCKED : 0;
         marked = get32(SECB) == 0x4457534du ? get32(SECB + 4) : 0;
         tries = marked;
         sms.held = marked >= 2;             /* two power-ons whose load did not end: wait to be asked */
@@ -4101,6 +4155,8 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
         reply_state(cmd, sms.card ? S_CARD : S_BUSY, num);
         return;
     }
+    if (fast_message(cmd, plain, n))
+        return;
     if (ask(cmd, n))
         return;
     if (cmd == C_PUT) {

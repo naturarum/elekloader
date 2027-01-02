@@ -1,0 +1,130 @@
+{
+ "id": "fast-usb",
+ "version": "0.1",
+ "title": "Fast USB: samples to the +Drive as raw USB blocks instead of SysEx",
+ "category": "Examples",
+ "license": "GPL-2.0-or-later",
+ "description": "On by itself; run in an emulator only so far. While the Sample Library page asks for it, which it does by itself when the browser has WebUSB, the Digitone shows up as USB MIDI plus one bulk channel, and the frames of a sample that PUT has opened may come over that as blocks of 64 KiB with their own sums. sample-store's loader writes them as it writes the pieces of WRITE; its journal, its checks and END stay as they are. The page goes back to the saved USB CONFIG when it is done; a page that went away is noticed after its lease. Without WebUSB, without this mod or after any error, samples go by SysEx as before. The USB code is the Multitone kit's (github.com/w0ts/multitone, kit/csrc/mtusb; copies in kit/), used under its MIT option (kit/LICENSE.kit); these files are GPL-2.0-or-later. README.md says how to leave it out and what to try on a unit.",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": [
+  "fast.c",
+  "mode.c",
+  "xfer.c",
+  "kit/usbhook.c",
+  "kit/usbhook.S",
+  "kit/usbleave.S"
+ ],
+ "sites": [
+  {
+   "addr": "0x40006f94",
+   "stock": "203c000003e8",
+   "op": "jsr",
+   "target": "mt_usb_speed_hook",
+   "note": "the USB interrupt's second half, a SETUP packet: move.l #1000,d0. First: USB MIDI answers as our device while the fast mode is on"
+  },
+  {
+   "addr": "0x40006efe",
+   "stock": "42b94058f288",
+   "op": "jsr",
+   "target": "mt_usb_unplug_hook",
+   "note": "suspend or disconnect, after the OS has taken its USB down: clr.l 0x4058f288. First: the fast mode ends"
+  },
+  {
+   "addr": "0x40005ff6",
+   "stock": "30794664bf16",
+   "op": "jsr",
+   "target": "mt_usb_request_hook",
+   "note": "a control request, before the OS's handler: movea.w 0x4664bf16,a0. The few that belong to our device are answered here"
+  },
+  {
+   "addr": "0x400bb7ba",
+   "stock": "4e56fffc202e0008",
+   "op": "jmp",
+   "target": "mt_usb_hand_hook",
+   "note": "the setter behind USB CONFIG's rows: link.w fp,#-4; move.l 8(fp),d0. A mode chosen by hand ends the fast one"
+  },
+  {
+   "addr": "0x4000436e",
+   "stock": "42b9fc0b01c4",
+   "op": "jsr",
+   "target": "mt_usb_ep1_hook",
+   "note": "USB MIDI's endpoint 1 taken down: clr.l 0xfc0b01c4. Emptied first, 1 ms at most, then off; the OS waits here without an end"
+  },
+  {
+   "addr": "0x40004d34",
+   "stock": "42b9fc0b01c8",
+   "op": "jsr",
+   "target": "mt_usb_ep2_hook",
+   "note": "Overbridge's endpoint 2 taken down: clr.l 0xfc0b01c8. The same"
+  },
+  {
+   "addr": "0x40004054",
+   "stock": "42b9fc0b01cc",
+   "op": "jsr",
+   "target": "mt_usb_ep3_off",
+   "note": "USB AUDIO/MIDI taken down, endpoint 3: clr.l 0xfc0b01cc. Emptied before it is off"
+  },
+  {
+   "addr": "0x4000405a",
+   "stock": "42b9fc0b01c8",
+   "op": "jsr",
+   "target": "mt_usb_ep2_off",
+   "note": "the same, endpoint 2: clr.l 0xfc0b01c8"
+  },
+  {
+   "addr": "0x400035ee",
+   "stock": "42b9fc0b01cc",
+   "op": "jsr",
+   "target": "mt_usb_ep3_off",
+   "note": "Overbridge taken down, endpoint 3: clr.l 0xfc0b01cc. Emptied before it is off"
+  },
+  {
+   "addr": "0x400050fc",
+   "stock": "42b9fc0b01c8",
+   "op": "jsr",
+   "target": "mt_usb_ep2_off",
+   "note": "the same, endpoint 2: clr.l 0xfc0b01c8"
+  },
+  {
+   "addr": "0x40006dda",
+   "stock": "2039fc0b01b0",
+   "op": "jsr",
+   "target": "mt_usb_bus_hook",
+   "note": "the bus reset: move.l 0xfc0b01b0,d0. Its two waits for the controller end after 1 ms each at most"
+  }
+ ],
+ "subscribe": [
+  {
+   "event": "ev_tick",
+   "fn": "fast_tick",
+   "order": 80
+  }
+ ],
+ "resources": {
+  "names": [
+   "usb-setup-hook",
+   "usb-unplug-hook",
+   "usb-request-hook",
+   "usb-config-setter",
+   "usb-endpoint-2",
+   "usb-endpoint-teardowns",
+   "usb-bus-reset-waits",
+   "os-task:prio4-fast-usb",
+   "sample-library-messages:44,45"
+  ]
+ },
+ "requires": [
+  "core",
+  "sample-store>=1.4"
+ ],
+ "cflags": [
+  "-Os",
+  "-fno-jump-tables",
+  "-DMT_USB_BYTES",
+  "-U__UINT32_TYPE__",
+  "-D__UINT32_TYPE__=unsigned int",
+  "-U__INT32_TYPE__",
+  "-D__INT32_TYPE__=int"
+ ]
+}

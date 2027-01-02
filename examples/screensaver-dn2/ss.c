@@ -22,6 +22,11 @@
  * The panel's rows run up: the picture's row r is y = 63 - r. A column is one call of the stock rectangle fill
  * 0x40114b22 (bitmap, x0, y0, x1, y1, value). The name comes and goes pixel by pixel, in seven places by turns, so that no
  * pixel is lit for more than a fifth of the time. For dn2-cfw (notes/SCR1-screensaver-study.md).
+ *
+ * A picture's changes go to the panel over a serial line, 15,625 bytes a second, 10 bytes for 8 x 8 pixels, through a ring of 4 KB.
+ * When that is full, the OS's writer (0x4000220c) waits in a loop, in the UI's task: no task below it runs then. A wave that folds
+ * changes up to 900 bytes a picture, more than the line takes in a thirtieth of a second. So a picture is drawn only when the line
+ * has nearly caught up (ss_tick): 24 to 29 a second, and the wave moves as before.
  */
 typedef signed char s8;
 typedef short s16;
@@ -30,6 +35,13 @@ typedef short s16;
 #define BASE_TICK ((void (*)(void *))0x4011c946)        /* what the stock slot 11 calls first */
 #define INVALIDATE ((void (*)(void *))0x4011ca9a)
 #define LIGHTS ((void (*)(int))0x4011fb94)
+/* the panel's line: its DMA's two counters, and the OS's own words about the ring */
+#define PANEL_LEFT (*(volatile unsigned short *)0xfc045474)
+#define PANEL_ALL (*(volatile unsigned short *)0xfc04547c)
+#define PANEL_HEAD (*(volatile unsigned *)0x4058e5d0)
+#define PANEL_MORE (*(volatile unsigned *)0x4058e5d8)   /* in the ring, and the DMA has not been told yet */
+#define PANEL_TAIL (*(volatile unsigned *)0x4058e5dc)
+#define PANEL_ROOM 512                                  /* bytes that may still wait when the next picture is asked for */
 #define COUNT(view) (*(volatile int *)((char *)(view) + 0x7c))
 
 #define SS_START_S 900                                  /* as in mod.json's first site */
@@ -134,6 +146,11 @@ void ss_draw(void *view, void *bmp)
                 ss_hold(i, 30, 58, SS_REST - 46, SS_REST - 18) * 128 >> 12);
 }
 
+static unsigned ss_panel(void)                          /* the bytes on their way to the panel, counted as 0x4000220c does */
+{
+    return ((PANEL_LEFT - PANEL_ALL + PANEL_HEAD - PANEL_TAIL) & 4095) + PANEL_MORE;
+}
+
 void ss_tick(void *view)
 {
     int n = COUNT(view);
@@ -144,7 +161,8 @@ void ss_tick(void *view)
     COUNT(view) = n + 1;
     if (n + 1 == SS_FRAMES)
         LIGHTS(0);
-    INVALIDATE(view);
+    if (n + 1 == SS_FRAMES || ss_panel() <= PANEL_ROOM)  /* the last one, black, in any case */
+        INVALIDATE(view);
 }
 
 void ss_lights(int on)
