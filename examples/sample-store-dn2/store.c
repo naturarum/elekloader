@@ -3264,11 +3264,15 @@ static void identity(void)
     act_follow();
 }
 
+#include "fastusb.c"
+
 /* a piece of a sample being sent, from the write buffer */
 static void put_piece(void)
 {
     int32_t r = 0;
     u32 all = 2u * put_e.frames;
+    if (fast_piece())                       /* it was not a WRITE's (fastusb.c) */
+        return;
     if (dirty()) {                          /* its place may have been a removed sample's: that is saved first */
         r = commit();
         save_failed = r != 0;
@@ -4101,6 +4105,8 @@ void smps_sysex(const u8 *m, u32 len, u32 source)
         reply_state(cmd, sms.card ? S_CARD : S_BUSY, num);
         return;
     }
+    if (fast_message(cmd, plain, n))
+        return;
     if (ask(cmd, n))
         return;
     if (cmd == C_PUT) {
