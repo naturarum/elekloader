@@ -1,0 +1,55 @@
+{
+ "id": "remote",
+ "version": "0.1",
+ "title": "The screen and the keys on a computer, with a switch in USB CONFIG",
+ "category": "Examples",
+ "license": "MIT",
+ "author": "w0ts",
+ "description": "For Digiwerk's builds. Over USB MIDI a computer reads the screen, presses keys and turns knobs, while REMOTE CONTROL is on in SETTINGS > SYSTEM > USB CONFIG (off as it comes). The screen is inverted while a computer has the keys. With multitone-dn2 in the build the same setting allows its restart over USB. Emulator-tested only.",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": ["hooks.s", "remote.c"],
+ "cflags": ["-Os"],
+ "sites": [
+  {
+   "addr": "0x40207fa4",
+   "stock": "4012194e",
+   "op": "ptr",
+   "target": "rm_sysex",
+   "note": "the OS's list of system message handlers, its entry for F0: the SysEx router 0x4012194e, where rm_sysex goes on"
+  },
+  {
+   "addr": "0x4011364e",
+   "stock": "4fefffd048d77cfc",
+   "op": "jmp",
+   "target": "rm_knob",
+   "note": "the knob step at its entry, its first two instructions (hooks.s), on at 0x40113656"
+  },
+  {
+   "addr": "0x40131f04",
+   "stock": "4feffff048d7041c",
+   "op": "jmp",
+   "target": "rm_glass",
+   "note": "eight bytes of the screen to the panel, at its entry, its first two instructions (hooks.s), on at 0x40131f0c: inverted while a computer has the keys"
+  },
+  {
+   "addr": "0x40131fd2",
+   "stock": "4fefffd848d71c7c",
+   "op": "jmp",
+   "target": "rm_present",
+   "note": "the frame to the panel, its changed groups, the same, on at 0x40131fda: the whole frame once when it is inverted or back"
+  },
+  {
+   "addr": "0x40105226",
+   "stock": "2f0a2068001c",
+   "op": "jsr",
+   "target": "rm_usb",
+   "note": "the USB CONFIG menu, all its rows added (usb-multi's too, at 0x40105220): the row REMOTE CONTROL, then these two instructions"
+  }
+ ],
+ "resources": {"names": ["usb-sysex-7d01"]},
+ "subscribe": [{"event": "ev_tick", "fn": "rm_tick", "order": 96}],
+ "exports": ["rm_remote"],
+ "weak": ["mt_shared"],
+ "requires": ["core"]
+}

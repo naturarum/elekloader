@@ -23,10 +23,15 @@
 static const char l_tab_name[36] = "DIGIWERK LIBRARY - DO NOT DELETE";
 static const char l_folders[2][32] = { "DIGIWERK", "DIGIWERK MULTI" };
 static u32 l_have, l_ext, l_tab;            /* their library is there; entries past 2,047 too; the entry of our tables + 1 */
+static u32 l_lost;                          /* entries that count, but no superblock: 1 to be looked at, 2 it was written again at this power-on */
 static u32 l_used[L_N / 32u];               /* the entries that count */
 static volatile u32 l_free;                 /* how many do not */
+static u32 l_shut;                          /* entries that count past 2,047, but no header: their samples stay, no entry goes there */
 static u32 sealed(const u8 *b, u32 magic);
+static void seal(volatile u8 *b);
 static int32_t commit(void);
+static u32 l_ends(const u8 *e);
+static u32 l_taken(u32 a, u32 b);
 
 static void le32_put(volatile u8 *p, u32 v)
 {
@@ -109,6 +114,7 @@ static int32_t l_make(void)
     if (!r)
         r = l_head(L_SUPER, L_MAGIC, 1, L_LOW, L_SALT);
     l_have = r == 0;
+    l_ext = 0;
     return r;
 }
 
@@ -157,7 +163,7 @@ static int32_t l_slot(u32 *at)
         ;
     for (; k < L_N && bit(l_used, k); k++)
         ;
-    if (k >= L_N)
+    if (k >= L_N || (k >= L_LOW && l_shut))
         return 0;
     if (k >= L_LOW && !l_ext) {
         r = l_extend();
@@ -208,7 +214,7 @@ static int32_t l_enter(u32 num, u32 sum)
     s = irq_off();
     copy32(&e, &INDEX[num], 16);
     irq_on(s);
-    if (!e.kind || LOF[num])
+    if (!e.kind || LOF[num] || bit(l_doubt, num))
         return 0;
     r = l_slot(&k);
     if (r || !k)
@@ -238,7 +244,7 @@ static int32_t l_enter_all(void)
     u32 num, k = 0, n = 0, i, last = 0;
     int32_t r = 0;
     for (num = 1; num <= SMS_NUM_MAX + 1u; num++) {
-        if (num <= SMS_NUM_MAX && (!INDEX[num].kind || LOF[num]))
+        if (num <= SMS_NUM_MAX && (!INDEX[num].kind || LOF[num] || bit(l_doubt, num)))
             continue;
         if (num <= SMS_NUM_MAX) {
             r = l_slot(&k);
@@ -325,15 +331,58 @@ static int32_t l_drops(void)
 }
 
 /* --- at power-on --- */
+static void l_lock(void)                    /* a list we do not know: cardw refuses everything from here on */
+{
+    l_strange = 1;
+    l_have = l_tab = 0;
+    zero32(LOF, SMS_NUMS / 2u);
+    zero32(l_used, L_N / 32u);
+}
+
+/* the superblock is gone, and l_match has been through the entries: whether every one of them is ours or our tables' */
+static u32 l_alone(void)
+{
+    u32 num, n = l_tab != 0;
+    for (num = 1; num <= SMS_NUM_MAX; num++)
+        n += LOF[num] != 0;
+    return n == L_N - l_free - (l_shut ? L_N - L_LOW : 0);
+}
+
+/* the header of the second part is blank or spoiled. Entries behind it are of a write cut short, or left from an older library (l_make leaves them, theirs
+ * does too): nobody can say which. So they do not close the library, but where one lies that none of the first 2,048 touches, nothing of ours goes, and
+ * nothing is written behind that header. None of those: the second part is empty */
+static void l_behind(void)
+{
+    static u32 kept[(L_N - L_LOW) / 32u];
+    const u8 *e;
+    u32 k, z;
+    zero32(kept, (L_N - L_LOW) / 32u);
+    for (k = L_LOW; k < L_N; k++) {
+        e = LX + 64u * k;
+        if (l_counts(e) && !l_taken(le32(e), l_ends(e))) {
+            setbit(kept, k - L_LOW, 1);
+            l_shut = 1;
+        }
+    }
+    if (!l_shut) {
+        zero32(LX + 64u * L_LOW, (L_N - L_LOW) * 16u);
+        return;
+    }
+    for (z = 0; z < (L_N - L_LOW) / 32u; z++)       /* only now: they may lie on one another */
+        l_used[L_LOW / 32u + z] = kept[z];
+    l_free -= L_N - L_LOW;
+}
+
 static int32_t l_open(void)
 {
-    u32 i, k, blank = 1;
+    u32 i, k;
     int32_t r, h, x;
-    l_have = l_ext = l_tab = l_del_due = l_strange = 0;
+    l_shut = l_have = l_ext = l_tab = l_del_due = l_strange = 0;
     zero32(LOF, SMS_NUMS / 2u);
     zero32(FBITS, (CARD_MAX - DATA5) / UNIT / 32u + 1u);
     zero32(l_del, L_N / 32u);
     zero32(l_due, SMS_NUMS / 32u);
+    zero32(l_doubt, SMS_NUMS / 32u);
     zero32(l_used, L_N / 32u);
     zero32(LX, L_N * 16u);
     l_free = L_N;
@@ -341,17 +390,10 @@ static int32_t l_open(void)
     if (r)
         return r;
     h = l_head_ok(SECB, L_MAGIC, L_LOW, L_SALT);
-    for (i = 4; i < 512; i++)
-        if (SECB[i] != SECB[0])
-            blank = 0;
-    if ((SECB[0] && SECB[0] != 0xffu) || get32(SECB) != (SECB[0] ? 0xffffffffu : 0))
-        blank = 0;
     if (h < 0 || (!h && get16(SECB) == 0x444eu)) {      /* 'DN': a later one of theirs, or a damaged one */
         l_strange = 1;
         return 0;
     }
-    if (blank)
-        return 0;                           /* none: l_settle makes it */
     for (i = 0; i < L_LOW / 8u && !r; i += 128u)
         r = cardr(L_INDEX + i, 0x10000u, LX + 512u * i);
     if (!r)
@@ -360,24 +402,35 @@ static int32_t l_open(void)
         r = cardr(L_XHEAD, 512, SECB);
     if (r)
         return r;
-    x = h ? l_head_ok(SECB, L_XMAGIC, L_N, L_XSALT) : 0;
-    for (i = 0; i < (L_N - L_LOW) / 8u && x > 0 && !r; i += 128u)
+    x = l_head_ok(SECB, L_XMAGIC, L_N, L_XSALT);
+    for (i = 0; i < (L_N - L_LOW) / 8u && (x >= 0 || !h) && !r; i += 128u)
         r = cardr(L_XINDEX + i, 0x10000u, LX + 64u * L_LOW + 512u * i);
     if (r)
         return r;
     l_ext = x > 0;
     l_have = (u32)h;
-    for (k = 0; k < L_N; k++)
+    for (k = 0; k < (x ? L_N : L_LOW); k++)
         if (l_counts(LX + 64u * k)) {       /* what does not count is free, and stays as it is until its place is used */
             setbit(l_used, k, 1);
             l_free--;
         }
-    if (x < 0 || (!h && l_free < L_N)) {    /* a second part we do not know; entries, but another head */
-        l_strange = 1;
-        l_have = 0;
-        zero32(l_used, L_N / 32u);
+    for (i = 0; i < 8 && LF[i] == (u8)"INCOMING"[i]; i++)
+        ;                                   /* 8: their first folder is there */
+    if ((x < 0 && (h || i == 8 || l_free < L_N)) || (!h && l_free < L_N && l_lost == 2u)) {
+        l_lock();                           /* a second part we do not know; a superblock that does not stay */
+        return 0;
     }
-    return 0;
+    if (!h && l_free < L_N)
+        l_lost = 1;                         /* entries, but another head, or a blank one: lib_read looks whose they are */
+    else if (l_lost == 1u)
+        l_lost = 0;                         /* an earlier try's */
+    if (!h && l_free == L_N && i == 8) {    /* no entry, but their first folder: theirs, still empty, and the folders stay */
+        r = l_head(L_SUPER, L_MAGIC, 1, L_LOW, L_SALT);
+        l_have = r == 0;
+    }
+    if (!x)
+        l_behind();
+    return r;                               /* neither, whatever the sector holds: l_settle makes a library */
 }
 
 static u32 l_ends(const u8 *e)              /* the sector behind entry e */
@@ -439,12 +492,16 @@ static int32_t l_tables_at(void)
         if (r == 1) {
             s5 = le32(e);
             l_tab = k + 1u;
+            if (l_shut && k >= L_LOW) {     /* ours, but nobody else sees that entry: they get another */
+                setbit(l_used, k, 0);
+                l_tab = 0;
+            }
         }
         if (r)
             return r == 1 ? 0 : r;
         for (i = 0; i < 36 && e[24 + i] == (u8)l_tab_name[i]; i++)
             ;
-        if (i == 36 && !lost)
+        if (i == 36 && !lost && !(l_shut && k >= L_LOW))
             lost = k + 1u;
     }
     if (lost) {                             /* the place is ours, what lay there is gone */
@@ -500,12 +557,86 @@ static void l_foreign(u32 a, u32 b)         /* these sectors are not ours to use
         FBITS[u >> 5] |= units_mask(u, v);
 }
 
+static u32 l_named(u32 num, const u8 *e)    /* whether entry e has sample num's name */
+{
+    u32 i;
+    u8 c;
+    for (i = 0; i < 24; i++) {
+        c = (u8)INDEX[num].name[i];
+        if (e[24 + i] != c)
+            return 0;
+        if (!c)
+            return 1;
+    }
+    return !e[48];
+}
+
+/* samples of ours that another firmware renamed and that were read once, so that not every power-on reads them again: a sector of its own, up to 63 pairs of
+ * the checksums of our entry and of theirs. Any change to either of the two, and the sample is read again. What it says is only ever "this is ours".
+ * On 16 bytes and a whole sector, so the +Drive's driver reads and writes them in place, after a cpushl of each of their lines (0x4012c92a, 0x4012cb4a) */
+static u32 l_seen[128] __attribute__((aligned(16))), l_next[128] __attribute__((aligned(16))), l_next_n;
+
+static void l_seen_read(void)
+{
+    zero32(l_next, 128);
+    l_next_n = 0;
+    if (fw_card_read(SEC_NAMES, 512, l_seen) || !sealed((const u8 *)l_seen, 0x4457534eu))
+        zero32(l_seen, 128);
+}
+
+static void l_seen_write(void)
+{
+    u32 i, new = 0;
+    l_next[0] = 0x4457534eu;                /* 'DWSN' */
+    seal((u8 *)l_next);
+    for (i = 0; i < 128; i++)
+        new |= l_next[i] ^ l_seen[i];
+    if (new && (l_next_n || l_seen[0]) && !l_strange)
+        (void)fw_card_write(SEC_NAMES, 512, l_next);    /* it failed: they are read again the next time */
+}
+
+static void l_know(u32 num, const u8 *e)
+{
+    if (l_next_n >= 126u)
+        return;
+    l_next[++l_next_n] = INDEX[num].crc;
+    l_next[++l_next_n] = le32(e + 60);
+}
+
+static u32 l_known(u32 num, const u8 *e)
+{
+    u32 i;
+    for (i = 1; i < 127u; i += 2)
+        if (l_seen[i] == INDEX[num].crc && l_seen[i + 1u] == le32(e + 60)) {
+            l_know(num, e);
+            return 1;
+        }
+    return 0;
+}
+
+/* entry e has sample num's place and length: 0 it is ours, 1 another's all the same, 2 nobody knows. Ours was deleted over there, and a new one went to the
+ * same place. Only the frames tell, so one with another name is read: ours renamed over there stays ours. With the same name it is taken for ours unread */
+static u32 l_another(u32 num, const u8 *e)
+{
+    u32 sum, theirs = le32(e + 16), r;
+    if (l_named(num, e) || (theirs && l_known(num, e)))
+        return 0;
+    r = l_whole(num, &sum, 0);
+    if (r == 1) {
+        if (theirs)                         /* without a sum it would not show that the frames are others by now; l_work puts it in */
+            l_know(num, e);
+        return 0;
+    }
+    return r == 2 && (!theirs || sum == theirs) ? 1 : 2;    /* (a sum of 0: they have not worked it out) */
+}
+
 /* their list against ours: which entry is which sample's, what is theirs, what was taken away over there */
 static void l_match(void)
 {
     volatile u16 *head = SNDT, *next = SNDT + 2048;
     const u8 *e;
-    u32 k, num, a, b, sum, here = 0;
+    u32 k, num, a, b, sum, r, here = 0;
+    l_seen_read();
     zero32(head, 1024);
     for (num = SMS_NUM_MAX; num; num--)
         if (INDEX[num].kind) {
@@ -515,26 +646,34 @@ static void l_match(void)
             here = 1;
         }
     for (k = 0; k < L_N; k++) {
-        if (!bit(l_used, k) || k + 1u == l_tab)
+        if (!bit(l_used, k) || k + 1u == l_tab || (l_shut && k >= L_LOW))
             continue;
         e = LX + 64u * k;
         a = le32(e);
         for (num = head[(a ^ (a >> 11)) & 2047u]; num; num = next[num])
             if (INDEX[num].sector == a && INDEX[num].frames == le32(e + 4) && e[12] == L_MONO16 && !LOF[num])
                 break;
-        if (num) {
+        r = num ? l_another(num, e) : 1;
+        if (r == 2)
+            setbit(l_doubt, num, 1);
+        if (!r) {
             LOF[num] = (u16)(k + 1u);
             if (!le32(e + 16))
                 setbit(l_due, num, 1);
         }
     }
     for (num = 1; num <= SMS_NUM_MAX && here; num++) {
-        if (!INDEX[num].kind || LOF[num])
+        if (!INDEX[num].kind || LOF[num] || bit(l_doubt, num))
             continue;
         a = INDEX[num].sector;
         b = a + (ext_bytes(INDEX[num].frames) >> 9);
-        if (l_taken(a, b) && INDEX[num].kind <= 2u && l_whole(num, &sum, 0) == 2)
+        if (!l_taken(a, b) || INDEX[num].kind > 2u)
+            continue;
+        r = l_whole(num, &sum, 0);
+        if (r == 2)
             drop_num(num);                  /* another's sample lies there now. All others get an entry: l_enter_all */
+        else if (!r)
+            setbit(l_doubt, num, 1);
     }
     for (k = 0; k < L_N; k++) {             /* only now: until here the units in use were ours alone */
         if (!bit(l_used, k))
@@ -572,7 +711,10 @@ static int32_t l_settle(void)
             l_tab = k;
         }
     }
-    return l_enter_all();
+    r = l_enter_all();
+    if (!r)
+        l_seen_write();
+    return r;
 }
 
 /* one sample whose entry is still without its sum, or has another name; or that has none after an error -> 1 done, 0 nothing to do or not now */
