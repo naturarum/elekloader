@@ -1,0 +1,3 @@
+[submodule "examples/multitone-dn2/multitone"]
+	path = examples/multitone-dn2/multitone
+	url = https://github.com/w0ts/multitone
