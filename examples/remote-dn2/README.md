@@ -30,6 +30,15 @@ longer than the message said, 10 seconds at most. The user's own keys work all t
 - The panel sends its keys by eights, always all eight at once, and the OS keeps only the last state. So when the user presses or lets go of any key in the same eight (keys 1 to 8, 9 to 16, ...
   of KEY below) as one that the computer is holding, the computer's key goes up.
 
+## With `multitone-dn2` in the build
+
+**Started from one of Multitone's slots, the row is one setting for every firmware in the slots that knows it**: switched on in Wishes, it is on in Digiwerk, and the other way round.
+It is a sector of Multitone's own (0x4D80D0; `spec/remote-control.md` in the kit). Until somebody has used the row in one of them it is not set, and Digiwerk's own setting counts: off.
+A turn of the row to the value it shows already sets it too. A FACTORY RESET makes it not set again, and Digiwerk's own off. Flashed as the OS, or without `multitone-dn2` in the build, only Digiwerk's own counts.
+
+Its RESTART over USB is taken only while REMOTE CONTROL is on, as in Wishes (`rm_remote`, a word with a function's address, is what it asks). One that still waits when the setting is switched off
+does not come. Everything else it does over USB, an install, an erase and unlocking among it, does not look at the setting, in Wishes neither: its README says so.
+
 ## Messages
 
 `F0 00 20 3C 7D 01 <packed: u16 number, u8 command, arguments> F7`, answered with the same number, command | 0x80, a status and data. Seven bytes are packed into

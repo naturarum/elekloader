@@ -50,5 +50,6 @@
  "resources": {"names": ["usb-sysex-7d01"]},
  "subscribe": [{"event": "ev_tick", "fn": "rm_tick", "order": 96}],
  "exports": ["rm_remote"],
+ "weak": ["mt_shared"],
  "requires": ["core"]
 }

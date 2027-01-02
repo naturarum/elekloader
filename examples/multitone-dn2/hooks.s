@@ -1,7 +1,7 @@
 | SPDX-License-Identifier: GPL-2.0-or-later
 | multitone-dn2 (Digitone II OS 1.12). ColdFire V4.
 | The SysEx router 0x4012194e(message, length, source), on the MIDI task, at its entry (8 bytes: lea -16(sp),sp;
-| movem.l d2-d3/a2-a3,(sp)): mt_rx sees the message first, then the stock routing goes on as if nothing were there.
+| movem.l d2-d3/a2-a3,(sp)): mt_rx sees the message first (by way of allow.c's mt_ask), then the stock routing goes on as if nothing were there.
 | (sample-store owns the site inside the router, 0x4012197a: both mods stay as they are.)
 	.text
 	.globl mt_h_sysex
@@ -9,7 +9,7 @@ mt_h_sysex:
 	move.l 12(%sp),-(%sp)           | source
 	move.l 12(%sp),-(%sp)           | length
 	move.l 12(%sp),-(%sp)           | message
-	jsr mt_rx
+	jsr mt_ask
 	lea 12(%sp),%sp
 	lea -16(%sp),%sp
 	movem.l %d2-%d3/%a2-%a3,(%sp)
@@ -32,7 +32,7 @@ mt_sp_cmd:
 | site) and before the OS tests the start-up menu's flags and reads the project (0x400cf102). The replay sets the flags.
 	.globl mt_h_boot
 mt_h_boot:
-	jsr mt112_boot
+	jsr mt_boot
 	moveq #64,%d0
 	and.l 0x40287a60,%d0
 	rts

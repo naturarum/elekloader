@@ -14,7 +14,8 @@ extern int mt_rx(const uint8_t *msg, uint32_t len, uint32_t source) USED;
 extern const struct mt_sv_head *mt_sv(mt_u32 f) USED;
 extern void mt_tick(void) USED;
 extern void mt_pj_tick(void *screen) USED;
-extern void mt112_boot(void) USED;
+extern void mt112_boot(void);
+extern void mt_boot(void) USED;
 extern void mt112_slot_written(mt_u32 slot, mt_u32 ok) USED;
 extern mt_u32 mt_slotchk_load(const mt_u32 *args) USED;
 extern volatile mt_u32 mt112_armed USED, mt112_mram_d0 USED, mt112_mram_held USED, mt112_next_held USED;
@@ -28,6 +29,8 @@ extern mt_u32 mt_sc_asks USED;
 #define mtg_calls mt_no_calls
 uint32_t mt_no_calls = 0;
 extern volatile uint32_t gok_waits;
+
+#include "allow.h"                          /* REMOTE CONTROL; allow.c looks at it in front of mt_rx */
 
 /* the receiver (7D 03) and the notice box, of which only mt1_panel_quiet is used: the panel link quiet before a restart */
 #include "multitone/kit/csrc/multitone/guestrx.c"
@@ -71,6 +74,35 @@ extern volatile uint32_t gok_waits;
 #define ram_ok quest_ram_ok
 #include "multitone/kit/csrc/multitone/s1quest.c"
 
+/* REMOTE CONTROL, one setting for all firmwares in the slots: its sector is read at power-on, before the working project, and written by the row */
+#define sum remote_sum
+#define look remote_look
+#include "multitone/kit/csrc/multitone/remote.c"
+#undef sum
+#undef look
+static uint32_t rc_sector[128] __attribute__((aligned(16)));
+
+void mt_boot(void)
+{
+    mt_remote_load(rc_sector, 0);
+    mt112_boot();
+}
+
+static uint32_t rc_on(uint32_t own)
+{
+    return mt_remote_state == MT_RC_NEVER ? own : mt_remote_state == MT_RC_ON;
+}
+
+static uint32_t rc_write(void)
+{
+    uint32_t want = mt_remote_want;
+    return mt_remote_poll(rc_sector) ? want : 0;
+}
+
+/* remote-dn2 asks through these (../remote-dn2/remote.c) */
+extern const struct { uint32_t (*on)(uint32_t), (*turn)(uint32_t, uint32_t), (*write)(void); void (*reset)(void); } mt_shared USED;
+const __typeof__(mt_shared) mt_shared = {rc_on, mt_remote_turn, rc_write, mt_remote_reset};
+
 /* what guestrx.c asks. Digiwerk has no erase of its own data: nothing is ever held */
 int smp_er_lock = 0, smp_er_req = 0, smp_er_mode = 0, smp_er_state = 0;
 
@@ -86,6 +118,8 @@ int mt_healthy(void)
  * power switch is what is left; that start then counts as failed, as it should */
 void mt_tick(void)
 {
+    if (rx_restart && !mt_remote())         /* switched off while one waits: it does not come */
+        rx_restart = 0;
     if (rx_restart && gok_waits) {
         if (lk_state)
             lock_run();

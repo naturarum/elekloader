@@ -62,23 +62,39 @@ static u8 rq[RQ_MAX], rp[RP_MAX], out[RP_MAX * 8u / 7u + 10u], snap[SCREEN_N];
 static u32 snap_seq, snap_hash;
 static u8 snap_ok, snap_tries, snap_which;
 
-static u32 is_on(void)
+/* multitone-dn2's (weak: zeros without it): started from a slot, REMOTE CONTROL is one setting for all firmwares in Multitone's slots. on: that one, or
+ * OWN as long as it was never set. turn: the row, 2 when OWN is the one to change. write: does it, 30 times a second asked; 1 on, 2 off: refused, so OWN
+ * has to keep it. reset: never set */
+extern const struct { u32 (*on)(u32 own), (*turn)(u32 on, u32 shown), (*write)(void); void (*reset)(void); } mt_shared;
+
+static u32 own(void)
 {
     return DW[0] == 'D' && DW[1] == 'W' ? DW[3] >> 1 & 1u : 0;
+}
+
+static u32 is_on(void)
+{
+    return mt_shared.on ? mt_shared.on(own()) : own();
 }
 
 /* a word with its address: multitone-dn2 imports it weakly, so that without this mod it reads 0 */
 u32 (*const rm_remote)(void) = is_on;
 
-static void set(u32 on)
+static void save(u32 on)
 {
     u8 v[4] = {'D', 'W', 1, 0};
-    if (on == is_on())
+    if (on == own())
         return;
     if (DW[0] == 'D' && DW[1] == 'W')
         v[3] = DW[3];
     v[3] = (u8)((v[3] & ~2u) | on << 1);
     SET_WRITE(DW, v, 4);
+}
+
+static void set(u32 on)
+{
+    if (!mt_shared.turn || mt_shared.turn(on, is_on()) == 2u)
+        save(on);
 }
 
 static u8 *p32(u8 *p, u32 v)
@@ -396,9 +412,14 @@ void rm_tick(void *ctrl)
     now++;
     if (!begun) {
         begun = 1;
-        if (START_MENU & 2u)                                  /* this start was a FACTORY RESET */
-            set(0);
+        if (START_MENU & 2u) {                                /* this start was a FACTORY RESET */
+            save(0);
+            if (mt_shared.reset)
+                mt_shared.reset();
+        }
     }
+    if (mt_shared.write && (k = mt_shared.write()))
+        save(k == 1u);
     if (!holds())
         armed = 0;
     for (c = 1; c < CODES; c++)
