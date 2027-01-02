@@ -163,6 +163,12 @@
  "requires": [
   "core"
  ],
+ "weak": [
+  "fast_command",
+  "fast_answered",
+  "fast_running",
+  "wt_type"
+ ],
  "cflags": [
   "-fno-jump-tables"
  ]

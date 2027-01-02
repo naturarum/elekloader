@@ -1,0 +1,47 @@
+{
+ "id": "wide-types",
+ "version": "0.1",
+ "title": "Wide machine types: SAMPLER and MULTI under the numbers firmwares agreed on",
+ "category": "Examples",
+ "license": "GPL-2.0-or-later",
+ "description": "For Digiwerk's builds. Digiwerk's machine numbers 5 and 6 mean other machines in other firmwares. This reads Multitone's wide types (owner 7, machine 0 and 1) as SAMPLER and MULTI wherever the OS loads a sound: projects, kits, presets, messages. Saving is unchanged and writes 5 and 6; a preset record that comes in with a new number is put on the +Drive with the old one. A wide type that is not Digiwerk's stays FM TONE, as without this mod. The record code is the Multitone kit's (github.com/w0ts/multitone, kit/csrc/mtdata; copies in kit/), used under its MIT option (kit/LICENSE.kit); these files are GPL-2.0-or-later.",
+ "device": "digitone-mk2",
+ "os": "1.12",
+ "sources": [
+  "hooks.s",
+  "types.c"
+ ],
+ "sites": [
+  {
+   "addr": "0x400dd412",
+   "stock": "102b00f42200",
+   "op": "jmp",
+   "target": "wt_h_in",
+   "note": "the sound loader 0x400dd34e has the stored machine: move.b 0xf4(a3),d0; move.l d0,d1. 0x80 and up: ours become 5 and 6"
+  },
+  {
+   "addr": "0x4012ef58",
+   "stock": "20522f022f0a",
+   "op": "jmp",
+   "target": "wt_h_rec",
+   "note": "a preset's record goes to the +Drive (0x4012ef0c, every way in): our two new numbers become 5 and 6 first; next: movea.l (a2),a0; move.l d2,-(sp); move.l a2,-(sp)"
+  }
+ ],
+ "exports": [
+  "wt_type"
+ ],
+ "resources": {
+  "names": [
+   "stored-sound:type-0x80"
+  ]
+ },
+ "requires": [
+  "core",
+  "sample-machine>=1.4"
+ ],
+ "cflags": [
+  "-Os",
+  "-fwhole-program",
+  "-fno-jump-tables"
+ ]
+}
